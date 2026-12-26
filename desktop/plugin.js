@@ -97,23 +97,24 @@ const DECL_TYPE = '(?:float|int|uint|bool|[biu]?vec[234]|mat[234](?:x[234])?)'
 /** [name, index, scope] for each declaration of a slider name. Mirrors checks._slider_declarations. */
 function sliderDeclarations(text, names) {
   const found = []
-  const count = (s, c) => s.split(c).length - 1
 
   for (const name of names) {
     // Slider names are GLSL identifiers, so they need no escaping inside the pattern.
     const pattern = new RegExp(`(?:\\b${DECL_TYPE}[ \\t]+|#[ \\t]*define[ \\t]+)${name}\\b`, 'g')
-    let match = pattern.exec(text)
+    const depth = { '(': 0, '{': 0 }
+    let read = 0
 
-    while (match) {
-      const before = text.slice(0, match.index)
-
-      if (count(before, '(') <= count(before, ')')) {
-        const nested = count(before, '{') > count(before, '}')
-        const global = match[0].trimStart().startsWith('#') || !nested
-        found.push([name, match.index, global ? 'global' : 'local'])
+    for (const match of text.matchAll(pattern)) {
+      for (; read < match.index; read += 1) {
+        const char = text[read]
+        depth['('] += char === '(' ? 1 : char === ')' ? -1 : 0
+        depth['{'] += char === '{' ? 1 : char === '}' ? -1 : 0
       }
 
-      match = pattern.exec(text)
+      if (depth['('] <= 0) {
+        const global = match[0].trimStart().startsWith('#') || depth['{'] <= 0
+        found.push([name, match.index, global ? 'global' : 'local'])
+      }
     }
   }
 
@@ -157,62 +158,71 @@ function stripComments(source) {
   return out
 }
 
-function lineAt(text, index) {
-  return text.slice(0, index).split('\n').length
+/** (index) => the line it is on, from one read of the text: a paste can have thousands of findings. */
+function lineFinder(text) {
+  const breaks = Array.from(text.matchAll(/\n/g), m => m.index)
+
+  return index => {
+    let low = 0
+    let high = breaks.length
+
+    while (low < high) {
+      const middle = (low + high) >> 1
+
+      if (breaks[middle] < index) {
+        low = middle + 1
+      } else {
+        high = middle
+      }
+    }
+
+    return low + 1
+  }
 }
 
-/** Every `for` header as [index, clauses]. Mirrors checks.py `_for_clauses`. */
-function forClauses(text) {
+/** [index, second clause] of every `for` header with a `;`, in one pass. Mirrors checks._for_bounds. */
+function forBounds(text) {
+  const loops = new Map(Array.from(text.matchAll(/\bfor\s*\(/g), m => [m.index + m[0].length - 1, m.index]))
   const found = []
-  const pattern = /\bfor\s*\(/g
-  let match = pattern.exec(text)
-
-  while (match) {
-    const start = text.indexOf('(', match.index)
-    let depth = 0
-    let i = start
-
-    while (i < text.length) {
-      if (text[i] === '(') {
-        depth += 1
-      } else if (text[i] === ')') {
-        depth -= 1
-        if (depth === 0) {
-          break
-        }
-      }
-      i += 1
+  const pending = []
+  const close = ([start, marks], end) => {
+    if (loops.has(start) && marks.length) {
+      found.push([loops.get(start), text.slice(marks[0] + 1, marks.length > 1 ? marks[1] : end)])
     }
-
-    const body = text.slice(start + 1, i)
-    const clauses = []
-    let current = ''
-    depth = 0
-
-    for (const char of body) {
-      if (char === '(') {
-        depth += 1
-      } else if (char === ')') {
-        depth -= 1
-      }
-
-      if (char === ';' && depth === 0) {
-        clauses.push(current)
-        current = ''
-      } else {
-        current += char
-      }
-    }
-
-    clauses.push(current)
-    found.push([match.index, clauses])
-    match = pattern.exec(text)
   }
 
+  for (const { 0: char, index } of text.matchAll(/[();]/g)) {
+    if (char === '(') {
+      pending.push([index, []])
+    } else if (pending.length && char === ';') {
+      pending[pending.length - 1][1].push(index)
+    } else if (pending.length) {
+      close(pending.pop(), index)
+    }
+  }
+
+  pending.forEach(open => close(open, text.length))
   return found
 }
 
 const CONST_RE = /\bconst\s+\w+\s+([A-Za-z_]\w*)\s*=/g
+const DEFINE_RE = /^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)[ \t]+(.*)$/gm
+const NUMBER_RE = /^\(?[ \t]*(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\.[0-9]*)?)[uUfF]?[ \t\r]*(?:\)[ \t\r]*)?$/
+
+/** Names a loop may count to: a `const`, or a `#define` that is a number wherever it is defined.
+ *  Mirrors checks._const_names. */
+function constNames(text) {
+  const names = new Set(Array.from(text.matchAll(CONST_RE), m => m[1]))
+  const others = new Set()
+
+  for (const [, name, value] of text.matchAll(DEFINE_RE)) {
+    (NUMBER_RE.test(value) ? names : others).add(name)
+  }
+
+  others.forEach(name => names.delete(name))
+  return names
+}
+
 const BOUND_RE = /^\s*[A-Za-z_]\w*\s*(?:<=|>=|<|>)\s*([0-9]+(?:\.[0-9]*)?|[A-Za-z_]\w*)\s*$/
 
 /** The findings for a source: same rules, same order as checks.lint. `sliderNames` are the sliders
@@ -220,14 +230,8 @@ const BOUND_RE = /^\s*[A-Za-z_]\w*\s*(?:<=|>=|<|>)\s*([0-9]+(?:\.[0-9]*)?|[A-Za-
 function lintSource(source, sliderNames) {
   const stripped = stripComments(source)
   const names = sliderNames || [...new Set(Array.from(String(source || '').matchAll(SLIDER_NAME_RE), m => m[1]))]
-  const constants = new Set()
-  let constant = CONST_RE.exec(stripped)
-
-  while (constant) {
-    constants.add(constant[1])
-    constant = CONST_RE.exec(stripped)
-  }
-
+  const constants = constNames(stripped)
+  const lineAt = lineFinder(stripped)
   const findings = []
 
   for (const rule of LINT_RULES) {
@@ -236,7 +240,7 @@ function lintSource(source, sliderNames) {
       let hit = pattern.exec(stripped)
 
       while (hit) {
-        findings.push({ rule: rule.id, line: lineAt(stripped, hit.index), severity: rule.severity,
+        findings.push({ rule: rule.id, line: lineAt(hit.index), severity: rule.severity,
           message: rule.message, hint: rule.hint })
 
         if (hit.index === pattern.lastIndex) {
@@ -246,24 +250,20 @@ function lintSource(source, sliderNames) {
         hit = pattern.exec(stripped)
       }
     } else if (rule.kind === 'for_bound') {
-      for (const [index, clauses] of forClauses(stripped)) {
-        if (clauses.length < 2) {
-          continue
-        }
-
-        const match = BOUND_RE.exec(clauses[1])
+      for (const [index, clause] of forBounds(stripped)) {
+        const match = BOUND_RE.exec(clause)
         const bound = match ? match[1] : null
         const bounded = Boolean(match) && (/^[0-9]/.test(bound) || constants.has(bound))
 
         if (!bounded) {
-          findings.push({ rule: rule.id, line: lineAt(stripped, index), severity: rule.severity,
+          findings.push({ rule: rule.id, line: lineAt(index), severity: rule.severity,
             message: rule.message, hint: rule.hint })
         }
       }
     } else if (rule.kind === 'slider_decl') {
       for (const [name, index, scope] of sliderDeclarations(stripped, names)) {
         if (scope === (rule.scope || 'global')) {
-          findings.push({ rule: rule.id, line: lineAt(stripped, index), severity: rule.severity,
+          findings.push({ rule: rule.id, line: lineAt(index), severity: rule.severity,
             message: rule.message.replaceAll('{name}', name), hint: rule.hint.replaceAll('{name}', name) })
         }
       }
@@ -340,19 +340,8 @@ function cardMeta(toolName, args, result) {
     name: argsName || (typeof meta.name === 'string' ? meta.name : ''),
     sliders: Array.isArray(meta.sliders) && meta.sliders.length ? meta.sliders : parseSliders(argsSource),
     tunedValues: meta.tuned_values || meta.slider_values || null,
-    argsSource,
-    // Like the page and the Lab: only a version whose flash check found nothing plays by itself.
-    autoplay: flashVerdict(meta.checks) === 'none'
+    argsSource
   }
-}
-
-/** The flash verdict in a result's `checks` (`{flash: {verdict}}` or `{flash: 'none'}`), or null. */
-function flashVerdict(checks) {
-  const flash = checks && typeof checks === 'object' ? checks.flash : null
-  if (typeof flash === 'string') {
-    return flash
-  }
-  return flash && typeof flash.verdict === 'string' ? flash.verdict : null
 }
 
 /** Parse `@slider` annotations into {name, min, max, default, step, label}, like record.parse_sliders. */
@@ -410,7 +399,7 @@ function compile(gl, type, src) {
   return [null, log]
 }
 
-const IDLE_CONTROL = { play() {}, pause() {}, toggle() {}, stop() {}, setSlider() {}, seek() {}, time: () => 0 }
+const IDLE_CONTROL = { start() {}, play() {}, pause() {}, toggle() {}, stop() {}, setSlider() {}, seek() {}, time: () => 0 }
 
 function prefersReducedMotion() {
   try {
@@ -427,8 +416,9 @@ function prefersReducedMotion() {
  * Compile `source` and draw it. The loop runs only while the caller wants motion and the canvas
  * is on screen. Under reduced motion, or with `autoplay: false` (the autoplay rule: an unchecked
  * or flash-flagged shader), it never starts by itself: one still frame at t = 1 s, then `play()`
- * (a click or Space) starts it. `values` are the slider values to start from, so a rebuilt player
- * keeps what the human set.
+ * (a click or Space) starts it. `start()` is for a yes that arrives late: it plays unless a person
+ * already chose or asked for reduced motion. `values` are the slider values to start from, so a
+ * rebuilt player keeps what the human set.
  */
 function createShaderPlayer(canvas, { source, sliders = [], values = null, onState = () => {}, onTime = () => {}, autoplay = true }) {
   const errors = lintSource(source, sliders.map(slider => slider.name)).filter(finding => finding.severity === 'error')
@@ -524,6 +514,7 @@ function createShaderPlayer(canvas, { source, sliders = [], values = null, onSta
   // `running` is the card's wish for motion; `visible` is whether the canvas is on screen.
   let running = !reduced
   let visible = true
+  let chosen = false             // a person pressed play or pause
 
   let lost = false
   let stopped = false
@@ -624,17 +615,24 @@ function createShaderPlayer(canvas, { source, sliders = [], values = null, onSta
   schedule()
 
   const control = {
+    start() {
+      if (!chosen && !running && !prefersReducedMotion()) {
+        control.play()
+      }
+    },
     play() {
       if (lost) {
         return
       }
 
+      chosen = true
       running = true
       slow = 0
       onState({ phase: 'live' })
       schedule()
     },
     pause() {
+      chosen = true
       running = false
       cancelAnimationFrame(raf)
       raf = 0
@@ -755,6 +753,7 @@ function refreshAfterTuning(id) {
     client.invalidateQueries({ queryKey: qkey('library') })
     client.invalidateQueries({ queryKey: qkey('detail', id) })
     client.invalidateQueries({ queryKey: qkey('version', id) })
+    client.invalidateQueries({ queryKey: qkey('targets', id) })
   }
 
   refresh()
@@ -1164,6 +1163,16 @@ function ExportPopover({ id, open, onOpenChange, refocusRef, trigger, children }
   })
 }
 
+/** The toast for a `match`. The React component around the material is not part of the proof. */
+function provenText(row) {
+  return `${targetName(row, true)} exported and proven: match.${row.id === 'r3f' ? ' The proof renders the material, not the .tsx around it.' : ''}`
+}
+
+/** Copy file or Send to chat met no export of the shader as it is now. */
+function exportAgainText(row) {
+  return `There is no ${targetName(row, true)} export of the shader as it is now.`
+}
+
 function ExportMenu({ targets, busy, onCopy, onSend, onExport }) {
   return jsx('div', {
     role: 'group',
@@ -1281,6 +1290,7 @@ function ShaderCanvas({ file, toolName, args, result, fallback, sessionId }) {
     notify: (kind, error) => {
       if (kind === 'saved' || kind === 'reset') {
         say(kind === 'saved' ? 'Saved, used in exports' : 'Back to the authored defaults, used in exports', 'ok')
+        loadTargets()
       } else {
         const why = restProblem(error).message || 'the plugin API did not answer'
         say(kind === 'save-failed' ? `Not saved: ${why}. Try again in a moment.` : `Reset not saved: ${why}.`, 'err')
@@ -1288,6 +1298,9 @@ function ShaderCanvas({ file, toolName, args, result, fallback, sessionId }) {
     }
   })
   const { values, valuesRef } = tuning
+  // The server's answer: may this version play by itself with the values it has now? A chat keeps its
+  // old results, and a slider may have been saved since, so the transcript's own check never starts it.
+  const mayStart = useRef(false)
 
   useEffect(() => {
     let live = true
@@ -1336,9 +1349,19 @@ function ShaderCanvas({ file, toolName, args, result, fallback, sessionId }) {
 
     loadTargets().then(payload => {
       // The stored tuned values win over the ones the tool result carried, unless the human
-      // already moved a slider in this card.
-      if (live && payload && payload.tuned_values && !tuning.touched.current) {
+      // already moved a slider in this card; the answer is not about a value moved since then.
+      if (!live || !payload || tuning.touched.current) {
+        return
+      }
+
+      if (payload.tuned_values) {
         tuning.replace(startingValues(sliders, payload.tuned_values), true)
+      }
+
+      mayStart.current = payload.autoplay === true
+
+      if (mayStart.current && controlRef.current) {
+        controlRef.current.start()
       }
     })
 
@@ -1386,7 +1409,8 @@ function ShaderCanvas({ file, toolName, args, result, fallback, sessionId }) {
       dispatch(action)
     }
     const control = createShaderPlayer(canvasRef.current, {
-      source, sliders, values: valuesRef.current, onState, onTime, autoplay: card.autoplay
+      source, sliders, values: valuesRef.current, onState, onTime,
+      autoplay: mayStart.current && !tuning.touched.current
     })
     controlRef.current = control
     setScrub(control.time())
@@ -1395,7 +1419,7 @@ function ShaderCanvas({ file, toolName, args, result, fallback, sessionId }) {
       controlRef.current = null
       control.stop()
     }
-  }, [source, signature, reload, card.autoplay])
+  }, [source, signature, reload])
 
   const closeMenu = refocus => {
     refocusRef.current = refocus
@@ -1461,7 +1485,7 @@ function ShaderCanvas({ file, toolName, args, result, fallback, sessionId }) {
         const why = payload && payload.proof && payload.proof.why ? ` (${payload.proof.why})` : ''
 
         if (verdict === 'match') {
-          say(`${name} exported and proven: match.`, 'ok')
+          say(provenText(row), 'ok')
         } else if (verdict === 'differs') {
           say(`${name} exported, but the proof differs${why}.`, 'warn', [{ label: 'Ask Hermes to fix it', run: () => askToFixExport(row, `has a proof that differs${why}`) }])
         } else {
@@ -1486,7 +1510,7 @@ function ShaderCanvas({ file, toolName, args, result, fallback, sessionId }) {
       const { status, message: detail } = restProblem(error)
 
       if (status === 409) {
-        say(`${name} isn't exported yet.`, 'warn', [{ label: 'Export now', run: () => exportNow(row) }])
+        say(exportAgainText(row), 'warn', [{ label: 'Export now', run: () => exportNow(row) }])
       } else {
         say(`Could not read ${name}: ${detail || 'the plugin API did not answer'}.`, 'err')
       }
@@ -2079,7 +2103,7 @@ function playGate(item) {
 
   if (flash === null || flash === undefined) {
     return { level: 'unchecked', word: 'Not flash-checked', tone: 'warn', glyph: 'shield',
-      text: 'This version was made before the flash check, so it waits for your click.' }
+      text: 'This version has not been through the current flash check with these slider values, so it waits for your click.' }
   }
 
   return { level: 'unchecked', word: 'Click to play', tone: 'warn', glyph: 'play-circle',
@@ -2811,7 +2835,8 @@ function LivePlayer({ source, sliders, values, autoplay = true, reload = 0, clas
 function TileLive({ row }) {
   const doc = useVersionDoc(row.id, row.version).data
 
-  if (!doc || typeof doc.source !== 'string') {
+  // The row can be older than the version: only the version's own answer is about its values.
+  if (!doc || typeof doc.source !== 'string' || !doc.autoplay) {
     return null
   }
 
@@ -3012,7 +3037,7 @@ function AdoptBanner({ adoptable, jobId, onStart, onDismiss, onDone }) {
   })
 }
 
-function ThumbsNotice({ missing, jobId, onStart, onDismiss, onDone }) {
+function ThumbsNotice({ missing, unchecked, jobId, onStart, onDismiss, onDone }) {
   const job = useJob(jobId).data
   const doneRef = useRef(false)
 
@@ -3027,7 +3052,8 @@ function ThumbsNotice({ missing, jobId, onStart, onDismiss, onDone }) {
     return jsxs('div', {
       className: 'sb-banner',
       'data-banner': 'thumbs',
-      children: [icon('file-media'), jsxs('div', { children: [jsx('b', { children: 'Making previews' }), jsx(JobLine, { job, verb: 'Made' })] })]
+      children: [icon('file-media'), jsxs('div', { children: [jsx('b', { children: 'Checking for flashes and making previews' }), jsx(JobLine, { job, verb: 'Done' }),
+        jsx('p', { children: `${job.total - job.done} left. The newest version of each shader comes first.` })] })]
     })
   }
 
@@ -3035,9 +3061,15 @@ function ThumbsNotice({ missing, jobId, onStart, onDismiss, onDone }) {
     return null
   }
 
-  if (!missing) {
+  if (!missing && !unchecked) {
     return null
   }
+
+  const count = unchecked || missing
+  const shaders = count === 1 ? 'shader' : 'shaders'
+  const title = unchecked
+    ? `${count} ${shaders} ${count === 1 ? 'needs' : 'need'} the current flash check`
+    : `${count} ${shaders} ${count === 1 ? 'has' : 'have'} no preview image yet`
 
   return jsxs('div', {
     className: 'sb-banner',
@@ -3046,14 +3078,16 @@ function ThumbsNotice({ missing, jobId, onStart, onDismiss, onDone }) {
       icon('file-media'),
       jsxs('div', {
         children: [
-          jsx('b', { children: `${missing} ${missing === 1 ? 'shader has' : 'shaders have'} no preview image yet` }),
-          jsx('p', { children: 'Hermes draws them one at a time, between your renders.' })
+          jsx('b', { children: title }),
+          jsx('p', { children: unchecked
+            ? 'Until then they wait for your click. Hermes checks them and draws their previews one at a time, between your renders.'
+            : 'Hermes draws them one at a time, between your renders.' })
         ]
       }),
       jsxs('div', {
         className: 'sb-banner-actions',
         children: [
-          jsx('button', { type: 'button', className: 'sb-btn', onClick: onStart, children: 'Make previews' }),
+          jsx('button', { type: 'button', className: 'sb-btn', onClick: onStart, children: unchecked ? 'Check now' : 'Make previews' }),
           jsx('button', { type: 'button', className: 'sb-btn sb-ghost', onClick: onDismiss, children: 'Not now' })
         ]
       })
@@ -3302,6 +3336,7 @@ function ShadersPage() {
   const thumbs = useThumbs((page && page.pickUp ? [...rows, page.pickUp] : rows).map(rowThumbItem),
     item => Boolean(page && page.pickUp && item.id === page.pickUp.id) || tileOnScreen(gridRef.current, item.id))
   const missingThumbs = rows.filter(row => !row.thumb && !row.thumbVersion).length
+  const uncheckedRows = rows.filter(row => (row.states || []).includes('legacy')).length
 
   const qsRef = useRef(qs)
   qsRef.current = qs
@@ -3782,7 +3817,7 @@ function ShadersPage() {
                 })
               : null,
             !archived && !thumbsHidden && page
-              ? jsx(ThumbsNotice, { missing: missingThumbs, jobId: runningThumbs, onStart: () => startJob('thumbs', setThumbJob), onDismiss: () => setThumbsHidden(true), onDone: () => invalidateShader(client) })
+              ? jsx(ThumbsNotice, { missing: missingThumbs, unchecked: uncheckedRows, jobId: runningThumbs, onStart: () => startJob('thumbs', setThumbJob), onDismiss: () => setThumbsHidden(true), onDone: () => invalidateShader(client) })
               : null,
             showPickUp ? jsx(PickUp, { row: page.pickUp, image: thumbOf(page.pickUp, thumbs), onOpen: openShader }) : null,
             body,
@@ -3857,7 +3892,9 @@ function PlayerBar({ controlRef, phase, scrub, onScrub, label }) {
 
 /**
  * A stage with the autoplay rule: a version that may autoplay plays; any other shows its still and
- * a gate with Play; a flash `block` needs a second confirmation before it plays. The Lab passes
+ * a gate with Play; a flash `block` needs a second confirmation before it plays. A preview that
+ * plays goes on while a slider moved in it waits for its check, and stops when the check finds a
+ * risk; the callers give each version its own Stage (`key`). The Lab passes
  * its own `gate` and owns the decision (`consent`, `onConsent`), so it survives recompiles.
  */
 function Stage({ doc, label, values, controlRef, onPhaseChange, gate: gateProp, consent, onConsent }) {
@@ -3870,6 +3907,7 @@ function Stage({ doc, label, values, controlRef, onPhaseChange, gate: gateProp, 
   const [scrub, setScrub] = useState(1)
   const [reload, setReload] = useState(0)
   const lastTick = useRef(0)
+  const opened = useRef(!gate)
 
   useEffect(() => {
     setArmed(!gate)
@@ -3925,7 +3963,7 @@ function Stage({ doc, label, values, controlRef, onPhaseChange, gate: gateProp, 
             source: doc.source,
             sliders: doc.sliders || [],
             values,
-            autoplay: controlled ? armed : !gate,
+            autoplay: controlled ? armed : !gate || (opened.current && gate.level === 'unchecked'),
             reload,
             className: 'sb-pcanvas',
             label: `${label}, shader preview`,
@@ -4005,7 +4043,7 @@ function SheetExport({ id, version, name }) {
       if (answer && answer.success === false) {
         say(`${label} export failed: ${answer.error || 'no reason given'}.`, 'err', [{ label: 'Ask Hermes to fix it', run: () => askToFixExport(row, `failed: ${answer.error || 'no reason given'}`) }])
       } else {
-        say(verdict === 'match' ? `${label} exported and proven: match.` : `${label} exported, ${verdict === 'differs' ? 'but the proof differs' : 'not proven'}.`, verdict === 'match' ? 'ok' : 'warn')
+        say(verdict === 'match' ? provenText(row) : `${label} exported, ${verdict === 'differs' ? 'but the proof differs' : 'not proven'}.`, verdict === 'match' ? 'ok' : 'warn')
       }
     } catch (error) {
       say(`${label} export failed: ${problemText(error)}`, 'err', [{ label: 'Ask Hermes to fix it', run: () => askToFixExport(row, `failed: ${problemText(error)}`) }])
@@ -4021,7 +4059,7 @@ function SheetExport({ id, version, name }) {
       const problem = restProblem(error)
 
       if (problem.status === 409) {
-        say(`${targetName(row, true)} isn't exported yet.`, 'warn', [{ label: 'Export now', run: () => exportNow(row) }])
+        say(exportAgainText(row), 'warn', [{ label: 'Export now', run: () => exportNow(row) }])
       } else {
         say(`Could not read ${targetName(row, true)}: ${problemText(error)}`, 'err')
       }
@@ -4078,6 +4116,7 @@ function normaliseTag(text) {
 
 async function patchShader(client, id, body) {
   const answer = await apiCall(shaderPath(id), { method: 'PATCH', body })
+  client.invalidateQueries({ queryKey: qkey('targets', id) })
 
   if (answer && answer.detail && answer.detail.row && answer.detail.row.id === id) {
     client.setQueryData(qkey('detail', id), answer.detail)
@@ -5318,6 +5357,10 @@ function LabRoot({ id, onBack }) {
 const LAB_UNCHECKED_GATE = { level: 'unchecked', word: 'Not checked yet', tone: 'warn', glyph: 'shield',
   text: 'Edits pass the flash check when you save, so this preview waits for your click.' }
 
+/** The saved text on a shader tuned since: its check ran with the tuned values, not with these defaults. */
+const LAB_UNSAVED_VALUES_GATE = { ...LAB_UNCHECKED_GATE,
+  text: 'The flash check ran with your tuned slider values. This preview starts from the defaults, so it waits for your click.' }
+
 /** The same gate on a shader whose saved version plays by itself: its Play click is stored (`labPlay`). */
 const LAB_FIRST_PLAY_GATE = { ...LAB_UNCHECKED_GATE, remember: true,
   text: 'Edits are flash-checked only when you save. Play starts them live, in this Lab and every later one.' }
@@ -5530,7 +5573,12 @@ function LabEditor({ id, onBack }) {
   const savedGate = playGate(savedVersion)
   const labPlay = storeGet('labPlay', false) === true
   const editGate = savedGate ? (savedGate.level === 'block' ? savedGate : LAB_UNCHECKED_GATE) : labPlay ? null : LAB_FIRST_PLAY_GATE
-  const previewGate = savedRef.current && compiled.text === savedRef.current.text ? savedGate : editGate
+  // That verdict counts for the saved slider values; the Lab starts from the text's own defaults.
+  const checkedValues = savedVersion.effectiveValues || {}
+  const atDefaults = compiled.sliders.every(slider => checkedValues[slider.name] === slider.default)
+  const previewGate = savedRef.current && compiled.text === savedRef.current.text
+    ? savedGate || (atDefaults ? null : LAB_UNSAVED_VALUES_GATE)
+    : editGate
   const onConsent = () => {
     if (previewGate && previewGate.remember) {
       storeSet('labPlay', true)

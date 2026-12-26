@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.2.7
+
+- After an update, and after switching the plugin off and on, the Shaderbrücke page, the Lab, import
+  and export run the new code. If the page still behaves as before, restart Hermes once.
+- The flash check now catches smooth strobes (a sine, a triangle, a sawtooth) and strobes of short
+  flashes, at any rate above three per second. Before, a soft pulse at 5 or 8 Hz and a short flash
+  20 times a second passed and played by themselves. A slow pulse of up to two flashes per second,
+  which was sometimes blocked, now passes. The README says what the check cannot see.
+- A flash check counts only for the slider values it was made with. A share file is checked with its
+  saved values, and a shader whose values were saved without a check waits for your click. Before,
+  such a shader could play by itself at a value nobody had checked.
+- A chat card asks the server before it plays by itself. A chat you open again no longer starts a
+  shader on an old result, and without an answer the card waits for your click.
+- **After the update your shaders wait for a click** until the new check has seen them. The
+  Shaderbrücke page offers **Check now** for all of them, starts with the newest version of each and
+  says how many are left. Playing one in a chat checks that one.
+- Moving a slider checks the latest version for flashes again, with the new values.
+- A pasted shader keeps its `#if`, `#ifdef` and `#endif` lines, and a comment that starts on a removed
+  `precision` line. Before, the import removed every `#endif`, so a working Shadertoy shader failed
+  to compile.
+- A loop that counts to a `#define` number (`#define STEPS 64`) is accepted, in the import, the
+  agent's renders and the Lab.
+- A pasted shader of up to 64 KB, whatever is in it, no longer stops the server or the Lab. Before,
+  thousands of blank lines, spaces or open brackets did.
+- The React Three Fiber export works when a slider or the shader has a name the component itself uses.
+  Before, a slider named `size` or `material`, or a shader titled "Canvas", exported a component that
+  did not compile. (React keeps the name `key` for itself, so such a slider stays at its default.)
+- **Copy file** never hands over an export from before your last change. After you tune a slider,
+  rename the shader or change its licence, the Export menu offers **Export now** again. Exports made
+  before 0.2.7 are asked for again once, too.
+- `overwrite=true` replaces a project file only when the new one is completely written. Before, a
+  full disk or a write error deleted your file.
+
 ## 0.2.6
 
 - The 15-minute render budget counts every browser attempt, including failed compiles and attempts

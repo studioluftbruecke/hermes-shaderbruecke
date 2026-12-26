@@ -17,15 +17,17 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
+sys.path.insert(0, str(ROOT / "tests"))
 
 import shaderbruecke  # noqa: E402
 from shaderbruecke import record, references, renderer  # noqa: E402
 from shaderbruecke.dashboard import library_api  # noqa: E402
+from sb_fakes import flash_none  # noqa: E402
 
 SOURCE = ("// @slider glow 0.0..2.0 = 0.8 step 0.01 \"Glow\"\n"
           "// @slider speed 0.0..3.0 = 1.0\n"
           "void mainImage(out vec4 fragColor, in vec2 fragCoord) { fragColor = vec4(glow * speed); }\n")
-OK_CHECKS = {"status": "ok", "flat": False, "flash": {"verdict": "none"}, "motion": {"verdict": "moving"}}
+OK_CHECKS = {"status": "ok", "flat": False, "flash": flash_none(SOURCE), "motion": {"verdict": "moving"}}
 
 
 def _version(base, shader_id, version, *, source=SOURCE, checks=None, tuned=None, frag=True):
@@ -37,7 +39,7 @@ def _version(base, shader_id, version, *, source=SOURCE, checks=None, tuned=None
     return {"id": shader_id, "version": version, "name": "ember ridges", "source": source,
             "sliders": record.parse_sliders(source), "tuned_values": dict(tuned or {}), "channels": [],
             "provenance": {"origin": "agent", "url": None, "author": None, "licence": None, "parent": None},
-            "checks": dict(checks or OK_CHECKS), "edited_by": "agent", "author_kind": "agent",
+            "checks": dict(checks or {**OK_CHECKS, "flash": flash_none(source, tuned)}), "edited_by": "agent", "author_kind": "agent",
             "created_at": f"2026-11-10T23:3{version}:00Z",
             "files": {"frag": str(path), "contact_sheet": str(folder / "contact-sheet.png"),
                       "snapshot": None, "thumb": None}}

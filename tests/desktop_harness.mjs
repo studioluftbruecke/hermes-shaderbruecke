@@ -138,8 +138,10 @@ export function fakeCanvas(glOptions) {
 
 const changed = (a, b) => !a || !b || a.length !== b.length || a.some((d, k) => !Object.is(d, b[k]))
 
-/** Render `Component(props)` until it settles: state slots, refs attached to its canvas, effects. */
-export async function renderComponent(Component, props, canvas) {
+/** Render `Component(props)` until it settles: state slots, refs attached to its canvas, effects.
+ *  `act(tree, again)`, when given, gets the settled tree, so a case can call a handler in it, and
+ *  `again(props)` renders the same instance with new props and resolves to its settled tree. */
+export async function renderComponent(Component, props, canvas, act) {
   const slots = []
   let index = 0
   let pending = []
@@ -186,11 +188,11 @@ export async function renderComponent(Component, props, canvas) {
     }
     return node.props ? stateWord(node.props.children) : null
   }
-  globalThis.__sbHooks = hooks
-  try {
+  const settle = async given => {
+    let tree = null
     for (let round = 0; round < 12; round += 1) {
       index = 0; pending = []; dirty = false
-      const tree = Component(props)
+      tree = Component(given)
       attach(tree)
       const word = stateWord(tree)
       if (word) words.push(word)
@@ -198,6 +200,12 @@ export async function renderComponent(Component, props, canvas) {
       await new Promise(resolve => setTimeout(resolve, 5))
       if (!dirty && !pending.length) break
     }
+    return tree
+  }
+  globalThis.__sbHooks = hooks
+  try {
+    const tree = await settle(props)
+    if (act) await act(tree, settle)
   } finally {
     globalThis.__sbHooks = null
   }

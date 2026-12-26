@@ -82,8 +82,7 @@ def test_every_export_carries_the_tuned_value():
     files = all_files(doc)
     material = files["three"]["GoldenHourSkyMaterial.js"]
     assert "sunHeight: { value: options.sunHeight ?? 0.41 }" in material
-    assert "sunHeight = 0.41," in files["r3f"]["GoldenHourSky.tsx"] or \
-        "sunHeight = 0.41" in files["r3f"]["GoldenHourSky.tsx"]
+    assert "sunHeight: props.sunHeight ?? 0.41" in files["r3f"]["GoldenHourSky.tsx"]
     assert "const float sunHeight = 0.41;" in files["shadertoy"]["GoldenHourSky.shadertoy.glsl"]
     assert "export const sunHeight = uniform( 0.41 );" in files["tsl"]["GoldenHourSky.tsl.js"]
     handoff = files["agent"]["GoldenHourSky.handoff.md"]
@@ -99,7 +98,7 @@ def test_r3f_props_default_to_the_tuned_values():
     from shaderbruecke.exporters import r3f
 
     text = r3f.component(sky(tuned_values={"warmth": 0.2}))
-    assert "warmth = 0.2" in text and "sunHeight = 0.32" in text
+    assert "warmth: props.warmth ?? 0.2" in text and "sunHeight: props.sunHeight ?? 0.32" in text
 
 
 def test_library_get_names_tuned_and_effective_values(tmp_path, monkeypatch):

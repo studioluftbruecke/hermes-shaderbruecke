@@ -77,8 +77,10 @@ def lineage_line(doc: dict) -> str:
 
 
 def check_line(doc: dict) -> str:
+    from .library import flash_verdict
+
     checks = doc.get("checks") or {}
-    flash = (checks.get("flash") or {}).get("verdict") or "unknown"
+    flash = flash_verdict(doc) or "unknown"
     motion = (checks.get("motion") or {}).get("verdict") or "unknown"
     flat = "flat frames" if checks.get("flat") is True else "not flat"
     return (f"Check: {checks.get('status') or 'unknown'}, flash {flash}, motion {motion}, {flat} "

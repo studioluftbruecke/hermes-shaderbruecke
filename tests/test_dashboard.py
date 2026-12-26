@@ -2,13 +2,14 @@
 (set and reset), id validation, and the FastAPI routes.
 
 Some record/exporting/settings names come from the v0.1.1 server half (`record.valid_id`,
-`record.effective_values`, `record.reset_tuned_values`, `exporting.read_proof`,
+`record.effective_values`, `record.reset_tuned_values`, `exporting.stored_export`,
 `exporting.export_shader`, `settings.read_settings`). Until both halves are merged, the autouse
 fixture stands in for the record names that are missing, and each test replaces the export and
 settings seams it needs; `test_contract_names_exist` fails until the server half is there.
 """
 
 import importlib
+import json
 import pathlib
 import re
 import sqlite3
@@ -20,7 +21,7 @@ import pytest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
 
-from shaderbruecke import record as RECORD  # noqa: E402
+from shaderbruecke import exporting as EXPORTING, record as RECORD  # noqa: E402
 from shaderbruecke.dashboard import library_api  # noqa: E402
 from shaderbruecke.exporters.header import CREDIT  # noqa: E402
 
@@ -52,8 +53,7 @@ def contract(monkeypatch):
                        ("reset_tuned_values", reset_tuned_values)):
         if not hasattr(RECORD, name):
             monkeypatch.setattr(RECORD, name, stub, raising=False)
-    exports = SimpleNamespace(calls=[], proofs={})
-    exports.read_proof = lambda base, shader_id, version, target: exports.proofs.get(target)
+    exports = SimpleNamespace(calls=[], stored_export=EXPORTING.stored_export)
 
     def export_shader(conn, base, shader_id, target, **kwargs):
         exports.calls.append({"id": shader_id, "target": target, **kwargs})
@@ -80,16 +80,21 @@ def make_db(tmp_path, shader_id="s1", name="golden-hour sky"):
     return conn, tmp_path / "data"
 
 
-def export_file(base, target="three", name="GoldenHourSkyMaterial.js", text="// x"):
+def export_file(conn, base, target="three", name="GoldenHourSkyMaterial.js", text="// x", **proof):
+    """An export of the version as it is now, with its stored proof."""
+    view = library_api._document(conn, "s1", None)
     directory = RECORD.version_dir(base, "s1", 1) / "exports" / target
     directory.mkdir(parents=True)
     (directory / name).write_text(text, encoding="utf-8")
+    proof = {"verdict": "match", "why": "same frame", **proof,
+             "inputs": EXPORTING.export_inputs(view, library_api._settings())}
+    (directory / EXPORTING.PROOF_FILE).write_text(json.dumps(proof), encoding="utf-8")
 
 
 def test_contract_names_exist():
     # Fails until the v0.1.1 server half is merged: the routes call these names.
     missing = [f"record.{n}" for n in RECORD_NAMES_MISSING]
-    for module, names in (("shaderbruecke.exporting", ("export_shader", "read_proof")),
+    for module, names in (("shaderbruecke.exporting", ("export_shader", "stored_export")),
                           ("shaderbruecke.settings", ("read_settings",))):
         try:
             loaded = importlib.import_module(module)
@@ -110,27 +115,26 @@ def test_targets_lists_the_registry_what_is_exported_and_the_proof(tmp_path, con
     assert [s["name"] for s in payload["sliders"]] == ["gain"]
     assert payload["tuned_values"] == {"gain": 1.0}
     assert payload["targets"][0]["proof_method"] == "three-harness"
-    export_file(base)
-    contract.exports.proofs["three"] = {"method": "three-harness", "verdict": "differs", "why": "mean 0.03",
-                                        "checks": [], "frames": []}
+    export_file(conn, base, verdict="differs", why="mean 0.03")
     again = library_api.targets_for(conn, base, "s1")
     three = next(row for row in again["targets"] if row["id"] == "three")
     assert three["exported"] is True
     assert three["proof"] == {"verdict": "differs", "why": "mean 0.03"}
 
 
-def test_an_export_without_a_stored_proof_has_proof_none(tmp_path):
+def test_an_export_without_a_stored_proof_is_not_offered(tmp_path):
     conn, base = make_db(tmp_path)
-    export_file(base)
+    export_file(conn, base)
+    (RECORD.version_dir(base, "s1", 1) / "exports" / "three" / EXPORTING.PROOF_FILE).unlink()
     three = library_api.targets_for(conn, base, "s1")["targets"][0]
-    assert three["exported"] is True and three["proof"] is None
+    assert three["exported"] is False and three["proof"] is None
 
 
 def test_export_text_reads_the_file_and_reports_a_missing_export(tmp_path):
     conn, base = make_db(tmp_path)
     missing = library_api.export_text(conn, base, "s1", "three")
     assert missing["needs_export"] is True and missing["status"] == 409
-    export_file(base, text="export const x = 1\n")
+    export_file(conn, base, text="export const x = 1\n")
     found = library_api.export_text(conn, base, "s1", "three")
     assert found["text"].startswith("export const x")
 
@@ -148,7 +152,7 @@ def test_agent_export_is_generated_without_a_file_and_honours_credit_line(tmp_pa
 def test_agent_copy_serves_the_exported_handoff_when_it_exists(tmp_path, contract):
     # The exported handoff carries the measured acceptance grid; a regenerated one does not.
     conn, base = make_db(tmp_path)
-    export_file(base, target="agent", name="GoldenHourSky.handoff.md", text="# measured handoff\n")
+    export_file(conn, base, target="agent", name="GoldenHourSky.handoff.md", text="# measured handoff\n")
     assert library_api.export_text(conn, base, "s1", "agent")["text"] == "# measured handoff\n"
 
 
@@ -215,6 +219,9 @@ def test_router_routes_reach_the_logic(tmp_path, monkeypatch, contract):
 
     conn, base = make_db(tmp_path)
     conn.close()  # each route opens its own connection and closes it
+    # The routes run their own copy of the package.
+    monkeypatch.setattr(plugin_api.library_api, "_exporting", lambda: contract.exports)
+    monkeypatch.setattr(plugin_api.library_api, "_settings", lambda: dict(contract.settings))
     monkeypatch.setattr(plugin_api, "_storage",
                         lambda: (sqlite3.connect(tmp_path / "data.db", check_same_thread=False), base))
     monkeypatch.setattr(plugin_api, "_connect", lambda: sqlite3.connect(tmp_path / "data.db"))

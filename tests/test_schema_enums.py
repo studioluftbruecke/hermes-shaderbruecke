@@ -10,10 +10,12 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
+sys.path.insert(0, str(ROOT / "tests"))
 
 import shaderbruecke  # noqa: E402
 from shaderbruecke import record  # noqa: E402
 from shaderbruecke.exporters import registry  # noqa: E402
+from sb_fakes import flash_none  # noqa: E402
 
 SOURCE = "void mainImage(out vec4 fragColor, in vec2 fragCoord) { fragColor = vec4(1.0); }\n"
 
@@ -26,7 +28,7 @@ def lib(tmp_path, monkeypatch):
     for index, shader_id in enumerate(("a-sky", "b-sea")):
         record.save(conn, {"id": shader_id, "version": 1, "name": shader_id[2:], "source": SOURCE, "sliders": [],
                            "tuned_values": {}, "provenance": {"origin": "agent", "licence": None, "parent": None},
-                           "checks": {"status": "ok", "flash": {"verdict": "none"}}, "author_kind": "agent",
+                           "checks": {"status": "ok", "flash": flash_none()}, "author_kind": "agent",
                            "created_at": f"2026-11-0{index + 1}T00:00:00Z", "files": {}})
     conn.close()
     monkeypatch.setattr(shaderbruecke, "_storage", lambda: (sqlite3.connect(path), tmp_path))

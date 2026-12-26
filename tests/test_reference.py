@@ -12,9 +12,11 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
+sys.path.insert(0, str(ROOT / "tests"))
 
 import shaderbruecke as PLUGIN  # noqa: E402
 from shaderbruecke import record, references  # noqa: E402
+from sb_fakes import flash_none  # noqa: E402
 
 SOURCE = ("// @slider sunHeight 0.0..1.0 = 0.3 step 0.01 \"Sun height\"\n"
           "// @slider haze 0.0..2.0 = 1.0\n"
@@ -25,10 +27,10 @@ def _doc(shader_id="20261109-120000-000001-dusk", version=1, **extra):
     doc = {"id": shader_id, "version": version, "name": "dusk \u2014 thin clouds", "source": SOURCE,
            "sliders": record.parse_sliders(SOURCE), "tuned_values": {}, "channels": [],
            "provenance": {"origin": "agent", "url": None, "author": None, "licence": None, "parent": None},
-           "checks": {"status": "ok", "flat": False, "flash": {"verdict": "none"},
-                      "motion": {"verdict": "moving"}},
+           "checks": {"status": "ok", "flat": False, "motion": {"verdict": "moving"}},
            "edited_by": "agent", "created_at": "2026-11-09T12:00:00Z", "files": {}}
     doc.update(extra)
+    doc["checks"] = {**doc["checks"], "flash": flash_none(doc["source"], doc["tuned_values"])}
     return doc
 
 

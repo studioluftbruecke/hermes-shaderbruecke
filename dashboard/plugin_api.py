@@ -4,25 +4,40 @@ Mounted only because `dashboard/manifest.json` declares `api`. The logic lives i
 so it is testable without FastAPI or Hermes; this module only binds it to the profile's storage
 and turns an error dict into its HTTP status.
 
-Hermes imports this file by path, not as part of a package, so the package import below puts the
-plugin's parent folder on `sys.path` first; relative imports would fail with "no known parent
-package" (measured: the same failure the plugin tests hit when they load a module by path).
+Hermes imports this file by path, not as part of a package, so the plugin folder is loaded here as a
+package by path.
 """
 
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import sys
+import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Body, HTTPException, Request
 from pydantic import BaseModel
 
-_PLUGIN_DIR = Path(__file__).resolve().parents[1]
-if str(_PLUGIN_DIR.parent) not in sys.path:
-    sys.path.insert(0, str(_PLUGIN_DIR.parent))
+# A name of its own per import: Hermes imports this file again after an update, and under a fixed
+# name it would find the package from before the update in `sys.modules`.
+_PACKAGE = f"hermes_shaderbruecke_dashboard_{uuid.uuid4().hex[:8]}"
 
-from shaderbruecke import record  # noqa: E402
-from shaderbruecke.dashboard import library_api  # noqa: E402
+
+def _load_package() -> None:
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(_PACKAGE, root / "__init__.py",
+                                                  submodule_search_locations=[str(root)])
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot load the shaderbruecke package")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[_PACKAGE] = module
+    spec.loader.exec_module(module)
+
+
+_load_package()
+record = importlib.import_module(f"{_PACKAGE}.record")
+library_api = importlib.import_module(f"{_PACKAGE}.dashboard.library_api")
 
 router = APIRouter()
 

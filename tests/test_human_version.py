@@ -10,10 +10,12 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
+sys.path.insert(0, str(ROOT / "tests"))
 
 import shaderbruecke  # noqa: E402
 from shaderbruecke import record, renderer  # noqa: E402
 from shaderbruecke.dashboard import library_api  # noqa: E402
+from sb_fakes import flash_none  # noqa: E402
 
 SOURCE = "void mainImage(out vec4 fragColor, in vec2 fragCoord) { fragColor = vec4(1.0); }\n"
 
@@ -25,7 +27,7 @@ def lib(tmp_path, monkeypatch):
     record.ensure_schema(conn)
     record.save(conn, {"id": "a-sky", "version": 1, "name": "sky", "source": SOURCE, "sliders": [],
                        "tuned_values": {}, "provenance": {"origin": "agent", "licence": None, "parent": None},
-                       "checks": {"status": "ok", "flash": {"verdict": "none"}}, "author_kind": "agent",
+                       "checks": {"status": "ok", "flash": flash_none()}, "author_kind": "agent",
                        "created_at": "2026-11-09T00:00:00Z", "files": {}})
     record.save_meta(conn, record.new_meta("a-sky", "Dusk \u2014 sky"))
     calls = []

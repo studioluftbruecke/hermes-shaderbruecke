@@ -1,6 +1,7 @@
 {
   "name": "shaderbruecke",
   "label": "Shaderbrücke",
+  "version": "0.2.7",
   "tab": { "hidden": true },
   "api": "plugin_api.py"
 }

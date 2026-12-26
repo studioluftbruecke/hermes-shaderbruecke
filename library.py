@@ -15,6 +15,7 @@ import os
 import re
 
 from . import record
+from .checks import FLASH_METHOD, strip_comments
 
 STATES = ("ok", "flat", "flash_warn", "flash_block", "no_thumb", "frames_pruned", "legacy")
 SORTS = ("updated", "created", "name")
@@ -28,7 +29,15 @@ DESCRIPTION_LIMIT = 2000
 # ---------------------------------------------------------------- states
 
 def flash_verdict(doc: dict) -> str | None:
-    verdict = ((doc.get("checks") or {}).get("flash") or {}).get("verdict")
+    """The stored verdict for the slider values the version plays with. None means not checked: no
+    verdict, one measured with other values, or a `none` of an older check that let some strobes
+    through. (Older checks stored no values; their `warn` and `block` stand.)"""
+    flash = (doc.get("checks") or {}).get("flash") or {}
+    verdict = flash.get("verdict")
+    if "values" in flash and flash["values"] != record.effective_values(doc):
+        return None
+    if verdict == "none" and ("values" not in flash or (flash.get("method") or 0) < FLASH_METHOD):
+        return None
     return verdict if verdict in ("none", "warn", "block") else None
 
 
@@ -465,8 +474,64 @@ def parse_share(data) -> tuple[dict | None, str | None]:
 
 SHADERTOY_DEFAULT_LICENCE = "CC-BY-NC-SA-3.0"
 _ISF_HEADER_RE = re.compile(r"^\s*/\*\s*(\{.*?\})\s*\*/", re.S)
-_MAIN_RE = re.compile(r"\bvoid\s+main\s*\(\s*(?:void)?\s*\)")
-_PREAMBLE_RE = re.compile(r"^\s*(#version[^\n]*|precision\s+\w+\s+\w+\s*;|#ifdef\s+GL_ES|#endif)\s*$", re.M)
+_MAIN_RE = re.compile(r"\bvoid\s+main\s*\(\s*(?:void\s*)?\)")
+_PREAMBLE_RE = re.compile(r"[ \t]*(?:#[ \t]*version\b.*|precision[ \t]+\w+[ \t]+\w+[ \t]*;)[ \t\r]*")
+_GL_ES_RE = re.compile(r"[ \t]*#[ \t]*ifdef[ \t]+GL_ES[ \t\r]*")
+_COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?(?:\*/|\Z)", re.S)
+_CONDITIONAL_RE = re.compile(r"[ \t]*#[ \t]*(if|ifdef|ifndef|elif|else|endif)\b")
+
+
+def _without_preamble(source: str) -> str:
+    """The source without what the renderer supplies itself: `#version` and `precision` lines, and an
+    `#ifdef GL_ES ... #endif` block that holds nothing else. Every other line stays as it is, and so
+    does a comment that reaches from a removed line into its neighbours."""
+    lines = source.split("\n")
+    code = strip_comments(source).split("\n")      # the same lines, comments blanked
+    drop = [_PREAMBLE_RE.fullmatch(line) is not None for line in code]
+    block_ends: dict[int, int] = {}
+    blocks: list[list] = []                               # open conditionals: [first line, nothing in it so far]
+    for i, line in enumerate(code):
+        directive = _CONDITIONAL_RE.match(line)
+        word = directive.group(1) if directive else ""
+        if word.startswith("if"):
+            blocks.append([i, True])
+        elif word == "endif" and blocks:
+            start, bare = blocks.pop()
+            if bare and _GL_ES_RE.fullmatch(code[start]):
+                block_ends[start] = i
+            elif blocks and not bare:
+                blocks[-1][1] = False
+        elif not word and blocks and line.strip() and not drop[i]:
+            blocks[-1][1] = False
+    begins, ends = _reaching_comments(source)
+    kept, i = [], 0
+    while i < len(lines):
+        last = block_ends.get(i, i)
+        if i not in block_ends and not drop[i]:
+            kept.append(lines[i])
+        elif i in ends or last in begins:
+            kept.append(lines[i][:ends.get(i, 0)] + (" " if i in ends and last in begins else "")
+                        + (lines[last][begins[last]:] if last in begins else ""))
+        i = last + 1
+    return "\n".join(kept)
+
+
+def _reaching_comments(source: str) -> tuple[dict[int, int], dict[int, int]]:
+    """Where comments that do not end on their own line begin, and where they end: `{line: column}`."""
+    begins, ends = {}, {}
+    line = line_start = read = 0
+    for comment in _COMMENT_RE.finditer(source):
+        text = comment.group()
+        if text.startswith("//") or ("\n" not in text and len(text) > 3 and text.endswith("*/")):
+            continue
+        for at, columns in ((comment.start(), begins), (comment.end(), ends)):
+            breaks = source.count("\n", read, at)
+            if breaks:
+                line, line_start = line + breaks, source.rindex("\n", read, at) + 1
+            read = at
+            if columns is begins or "\n" in text:
+                columns[line] = at - line_start
+    return begins, ends
 
 
 def detect_dialect(source: str) -> str:
@@ -555,7 +620,7 @@ def _isf(source: str) -> tuple[str | None, list[str], str | None, dict]:
                            ("TIMEDELTA", "iTimeDelta"), ("FRAMEINDEX", "iFrame"), ("DATE", "iDate"),
                            ("TIME", "iTime")):
         body = re.sub(rf"\b{isf_name}\b", ours, body)
-    body = _PREAMBLE_RE.sub("", body)
+    body = _without_preamble(body)
     info = {"name": header.get("DESCRIPTION") and str(header["DESCRIPTION"])[:80],
             "author": header.get("CREDIT")}
     return "\n".join(lines) + ("\n" if lines else "") + _main_to_main_image(body).strip() + "\n", warnings, None, info
@@ -564,12 +629,12 @@ def _isf(source: str) -> tuple[str | None, list[str], str | None, dict]:
 def _glslcanvas(source: str) -> tuple[str | None, list[str], str | None]:
     if re.search(r"\btexture2D\b|\bsampler2D\b", source):
         return None, [], "the shader samples textures (sampler2D); texture inputs are not supported yet"
-    body = _PREAMBLE_RE.sub("", source)
-    body = re.sub(r"^\s*uniform\s+\w+\s+u_(time|resolution|mouse)\s*;\s*$", "", body, flags=re.M)
+    body = _without_preamble(source)
+    body = re.sub(r"^[ \t]*uniform[ \t]+\w+[ \t]+u_(time|resolution|mouse)[ \t]*;[ \t\r]*$", "", body, flags=re.M)
     body = re.sub(r"\bu_time\b", "iTime", body)
     body = re.sub(r"\bu_resolution\b", "iResolution.xy", body)
     body = re.sub(r"\bu_mouse\b", "iMouse.xy", body)
-    leftover = re.findall(r"^\s*uniform\s+\w+\s+(\w+)\s*;", body, flags=re.M)
+    leftover = re.findall(r"^[ \t]*uniform\s+\w+\s+(\w+)\s*;", body, flags=re.M)
     if leftover:
         return None, [], f"the shader needs uniforms the host does not set: {', '.join(leftover)}"
     return _main_to_main_image(body).strip() + "\n", [], None
@@ -584,8 +649,8 @@ def normalise_pasted(source: str) -> dict:
             return {"dialect": dialect, "source": None, "warnings": [], "name": None, "author": None,
                     "refused": "the shader reads iChannel inputs (textures, buffers or audio); "
                                "only single-pass Image shaders without inputs are supported yet"}
-        cleaned = _PREAMBLE_RE.sub("", source).strip() + "\n"
-        return {"dialect": dialect, "source": cleaned, "warnings": [], "refused": None, "name": None, "author": None}
+        return {"dialect": dialect, "source": _without_preamble(source), "warnings": [], "refused": None,
+                "name": None, "author": None}
     if dialect == "isf":
         body, warnings, refused, info = _isf(source)
         return {"dialect": dialect, "source": body, "warnings": warnings, "refused": refused,

@@ -12,12 +12,14 @@ kinds exist because a negative condition cannot be one regular expression:
     block a render: the skill asks for heavily commented shaders.
 ``for_bound``
     A small parse: every ``for`` statement's middle clause must compare the counter against a
-    literal or a ``const`` declared in the same source, so the driver can bound the loop.
+    literal, a ``const`` or a ``#define`` of a number in the same source, so the driver can bound the loop.
 """
 
 from __future__ import annotations
 
+import bisect
 import json
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +31,11 @@ _FLASH_STEP = 0.10          # WCAG 2.3.1: a flash is a pair of opposing changes 
 _FLASH_DARK = 0.80          # ... where the darker of the two states is below 80% relative luminance
 _RED_STEP = 0.20            # saturated-red share change that counts as a red flash
 _WINDOW = 1.0               # seconds
+_WINDOW_SLACK = 0.02        # seconds, about two frames of the scan
+_MAX_SWINGS = 6             # three flashes of two opposing changes each, allowed in one window
+# Raised when the check starts to catch strobes it used to pass: a stored `none` of an older method
+# no longer lets a shader play by itself (`library.flash_verdict`).
+FLASH_METHOD = 2
 
 
 @dataclass(frozen=True)
@@ -84,47 +91,43 @@ def strip_comments(source: str) -> str:
     return "".join(out)
 
 
-def _line_at(text: str, index: int) -> int:
-    return text.count("\n", 0, index) + 1
+def _for_bounds(text: str) -> list[tuple[int, int, int]]:
+    """(index of ``for``, start and end of its second clause) for every ``for`` header with a ``;``.
+    One pass over the parentheses, so nested or never closed headers cost no more than plain ones."""
+    loops = {match.end() - 1: match.start() for match in re.finditer(r"\bfor\s*\(", text)}
+    found: list[tuple[int, int, int]] = []
+    pending: list[tuple[int, list[int]]] = []       # open parentheses, each with its own semicolons
 
+    def close(start: int, marks: list[int], end: int) -> None:
+        if start in loops and marks:
+            found.append((loops[start], marks[0] + 1, marks[1] if len(marks) > 1 else end))
 
-def _for_clauses(text: str) -> list[tuple[int, list[str]]]:
-    """Every ``for`` header as (index of ``for``, top-level ``;``-separated clauses)."""
-    found: list[tuple[int, list[str]]] = []
-    for match in re.finditer(r"\bfor\s*\(", text):
-        start = text.index("(", match.start())
-        depth, i = 0, start
-        while i < len(text):
-            if text[i] == "(":
-                depth += 1
-            elif text[i] == ")":
-                depth -= 1
-                if depth == 0:
-                    break
-            i += 1
-        body = text[start + 1:i]
-        clauses: list[str] = []
-        depth, current = 0, []
-        for char in body:
-            if char == "(":
-                depth += 1
-            elif char == ")":
-                depth -= 1
-            if char == ";" and depth == 0:
-                clauses.append("".join(current))
-                current = []
-            else:
-                current.append(char)
-        clauses.append("".join(current))
-        found.append((match.start(), clauses))
+    for match in re.finditer(r"[();]", text):
+        char, index = match.group(), match.start()
+        if char == "(":
+            pending.append((index, []))
+        elif pending and char == ";":
+            pending[-1][1].append(index)
+        elif pending:
+            close(*pending.pop(), index)
+    for start, marks in pending:
+        close(start, marks, len(text))
     return found
 
 
+_DEFINE_RE = re.compile(r"^[ \t]*#[ \t]*define[ \t]+([A-Za-z_]\w*)[ \t]+(.*)$", re.M)
+_NUMBER_RE = re.compile(r"\(?[ \t]*(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\.[0-9]*)?)[uUfF]?[ \t\r]*(?:\)[ \t\r]*)?")
+
+
 def _const_names(text: str) -> set[str]:
-    return set(re.findall(r"\bconst\s+\w+\s+([A-Za-z_]\w*)\s*=", text))
+    """Names a loop may count to: a `const`, or a `#define` that is a number wherever it is defined."""
+    names, others = set(re.findall(r"\bconst\s+\w+\s+([A-Za-z_]\w*)\s*=", text)), set()
+    for name, value in _DEFINE_RE.findall(text):
+        (names if _NUMBER_RE.fullmatch(value) else others).add(name)
+    return names - others
 
 
-_BOUND_RE = re.compile(r"^\s*[A-Za-z_]\w*\s*(<=|>=|<|>)\s*([0-9]+(?:\.[0-9]*)?|[A-Za-z_]\w*)\s*$")
+_BOUND_RE = re.compile(r"\s*[A-Za-z_]\w*\s*(<=|>=|<|>)\s*([0-9]+(?:\.[0-9]*)?|[A-Za-z_]\w*)\s*")
 
 # The names `@slider` lines claim. record.parse_sliders is stricter (range, default, cap); the
 # renderer passes its parsed names, and this loose read is for callers with only the source.
@@ -142,11 +145,14 @@ def _slider_declarations(text: str, names: Iterable[str]) -> list[tuple[str, int
     found = []
     for name in names:
         pattern = re.compile(rf"(?:\b{_DECL_TYPE}[ \t]+|#[ \t]*define[ \t]+){re.escape(name)}\b")
+        read = round_depth = curly_depth = 0
         for match in pattern.finditer(text):
-            before = text[:match.start()]
-            if before.count("(") > before.count(")"):
+            round_depth += text.count("(", read, match.start()) - text.count(")", read, match.start())
+            curly_depth += text.count("{", read, match.start()) - text.count("}", read, match.start())
+            read = match.start()
+            if round_depth > 0:
                 continue
-            nested = before.count("{") > before.count("}")
+            nested = curly_depth > 0
             global_scope = match.group(0).lstrip().startswith("#") or not nested
             found.append((name, match.start(), "global" if global_scope else "local"))
     return found
@@ -162,30 +168,32 @@ def lint(source: str, rules: Sequence[dict] | None = None,
     constants = _const_names(stripped)
     names = list(slider_names) if slider_names is not None else slider_names_in(source)
     findings: list[LintFinding] = []
+    breaks = [match.start() for match in re.finditer(r"\n", stripped)]
+
+    def line_at(index: int) -> int:
+        return bisect.bisect_left(breaks, index) + 1
+
     for rule in rules if rules is not None else RULES:
         kind = rule.get("kind", "regex")
         severity = rule.get("severity", "error")
         if kind == "regex":
             pattern = re.compile(rule["pattern"])
             for match in pattern.finditer(stripped):
-                findings.append(LintFinding(rule["id"], _line_at(stripped, match.start()), severity,
+                findings.append(LintFinding(rule["id"], line_at(match.start()), severity,
                                             rule.get("message", rule["id"]), rule.get("hint", "")))
         elif kind == "for_bound":
-            for index, clauses in _for_clauses(stripped):
-                if len(clauses) < 2:
-                    continue
-                clause = clauses[1]
-                match = _BOUND_RE.match(clause)
+            for index, start, end in _for_bounds(stripped):
+                match = _BOUND_RE.fullmatch(stripped, start, end)
                 bound = match.group(2) if match else None
                 bounded = bool(match) and (bound[0].isdigit() or bound in constants)
                 if not bounded:
-                    findings.append(LintFinding(rule["id"], _line_at(stripped, index), severity,
+                    findings.append(LintFinding(rule["id"], line_at(index), severity,
                                                 rule.get("message", "unbounded loop"),
                                                 rule.get("hint", "")))
         elif kind == "slider_decl":
             for name, index, scope in _slider_declarations(stripped, names):
                 if scope == rule.get("scope", "global"):
-                    findings.append(LintFinding(rule["id"], _line_at(stripped, index), severity,
+                    findings.append(LintFinding(rule["id"], line_at(index), severity,
                                                 rule.get("message", "").replace("{name}", name),
                                                 rule.get("hint", "").replace("{name}", name)))
         else:
@@ -237,49 +245,85 @@ def flat(frames: Sequence[dict]) -> bool:
     return True
 
 
-def flash_verdict(lumas: Sequence[float], red_shares: Sequence[float] | None = None,
-                  fps: float = 60.0) -> dict:
-    """WCAG 2.3.1 general-flash approximation over one second of frames.
+def _swings(values: Sequence[float], step: float, dark: float = math.inf) -> list[tuple[int, int]]:
+    """(first frame, last frame) of every change of at least `step` between opposite extremes whose
+    darker extreme is below `dark`, in order. A smooth change counts by its whole height, and a
+    ripple smaller than `step` neither splits a swing nor adds one."""
+    turns: list[int] = []            # the frames where the direction changes
+    low = high = direction = 0       # frames of the darkest and brightest value since the last turn
+    for i, value in enumerate(values):
+        low = i if value <= values[low] else low
+        high = i if value >= values[high] else high
+        if direction >= 0 and values[high] - value >= step - 1e-9:
+            turns.append(high)
+            direction, low = -1, i
+        elif direction <= 0 and value - values[low] >= step - 1e-9:
+            turns.append(low)
+            direction, high = 1, i
+    if direction:
+        turns.append(high if direction > 0 else low)
+    return [(start, values.index(values[end], start)) for start, end in zip(turns, turns[1:])
+            if min(values[start], values[end]) < dark]
 
-    A flash is a pair of opposing transitions, each at least ``0.10`` in relative luminance, where
-    the darker of the two states is below ``0.80``. More than three flashes in any one-second
-    window is ``block``, exactly three is ``warn``, fewer is ``none``. A saturated-red share that
-    moves by ``0.20`` or more is a red flash and never returns ``none``.
+
+def _busiest(swings: list[tuple[int, int]], times: Sequence[float], window: float) -> int:
+    """The most swings in a row that begin and end inside `window` seconds."""
+    first = most = 0
+    for last, (_start, end) in enumerate(swings):
+        while first <= last and times[end] - times[swings[first][0]] > window + 1e-9:
+            first += 1
+        most = max(most, last - first + 1)
+    return most
+
+
+def _short_flash(values: Sequence[float]) -> bool:
+    """Whether a flash or a dark gap lasted a single frame. The scan can step over more like it, so
+    its count is only a lower bound."""
+    return any((b - a) * (b - c) > 0 and min(abs(b - a), abs(b - c)) >= _FLASH_STEP - 1e-9
+               and min(max(a, c), b) < _FLASH_DARK
+               for a, b, c in zip(values, values[1:], values[2:]))
+
+
+def flash_report(scan: dict) -> dict:
+    """The verdict of a renderer's scan (`BundleResult.flash`) as a version stores it, with the slider
+    values the scan was drawn with: `library.flash_verdict` counts it only for those. Empty without a scan."""
+    if not scan.get("lumas"):
+        return {}
+    return {**flash_verdict(scan["lumas"], scan["reds"], times=scan["times"]), "values": scan["values"]}
+
+
+def flash_verdict(lumas: Sequence[float], red_shares: Sequence[float] | None = None,
+                  times: Sequence[float] | None = None) -> dict:
+    """The WCAG 2.3.1 general flash threshold on the frame's mean relative luminance, for frames at
+    `times` in seconds (by default 60 a second).
+
+    A flash is a pair of opposing changes of at least ``0.10`` where the darker of the two states
+    is below ``0.80``; the shape of the change (a jump, a sine) does not matter. More than three
+    flashes (six changes) in any one second is ``block``, exactly three is ``warn``, fewer is
+    ``none``. A saturated-red share that jumps by ``0.20`` or more, or swings that far as often as
+    three flashes per second, is a red flash and never returns ``none``. Neither does a ``short``
+    flash, one that lasted a single frame.
+
+    The numbers see only what the scan sampled (`renderer.flash_times`). A strobe that starts after
+    the scan or whose parts cancel out in the frame's mean stays unseen, and so can flashes
+    shorter than a frame of the scan (8 ms).
     """
     values = [float(v) for v in lumas]
-    significant: list[int] = []
-    for i in range(len(values) - 1):
-        delta = values[i + 1] - values[i]
-        if abs(delta) >= _FLASH_STEP and min(values[i], values[i + 1]) < _FLASH_DARK:
-            significant.append(i)
+    reds = [float(v) for v in red_shares or []]
+    times = times or [i / 60 for i in range(len(values))]
+    swings = _swings(values, _FLASH_STEP, _FLASH_DARK)
+    busiest = _busiest(swings, times, _WINDOW)
 
-    # One flash is a down-then-up (or up-then-down) pair. Transitions pair up, they do not
-    # overlap: a 5 Hz square wave is five flashes per second, not nine.
-    pairs: list[int] = []
-    pending = 0
-    for index in significant:
-        direction = 1 if values[index + 1] > values[index] else -1
-        if pending and direction != pending:
-            pairs.append(index)
-            pending = 0
-        else:
-            pending = direction
+    # The scan sees a turn up to a frame late, so for the warning a second is a little longer.
+    near = _WINDOW + _WINDOW_SLACK
+    # A red jump is judged between frames at least 1/60 s apart.
+    red = _busiest(_swings(reds, _RED_STEP), times, near) >= _MAX_SWINGS or any(
+        abs(reds[later] - reds[i]) >= _RED_STEP for i in range(len(reds))
+        if (later := bisect.bisect_left(times, times[i] + 1 / 60 - 1e-9)) < len(reds))
 
-    window = max(1, int(round(fps * _WINDOW)))
-    busiest = 0
-    for start in pairs:
-        count = sum(1 for index in pairs if start <= index < start + window)
-        busiest = max(busiest, count)
+    short = _short_flash(values)
 
-    red = False
-    if red_shares is not None and len(red_shares) > 1:
-        red = max(abs(red_shares[i + 1] - red_shares[i]) for i in range(len(red_shares) - 1)) >= _RED_STEP
-
-    if busiest > 3 or red:
-        verdict = "block" if busiest > 3 else "warn"
-    elif busiest == 3:
-        verdict = "warn"
-    else:
-        verdict = "none"
-    return {"max_general_per_s": busiest, "red": red, "verdict": verdict,
-            "pairs": len(pairs), "frames": len(values), "window_frames": window}
+    verdict = "block" if busiest > _MAX_SWINGS else \
+        "warn" if red or short or _busiest(swings, times, near) >= _MAX_SWINGS else "none"
+    return {"max_general_per_s": busiest / 2, "red": red, "short": short, "verdict": verdict,
+            "pairs": len(swings) // 2, "frames": len(values), "method": FLASH_METHOD}

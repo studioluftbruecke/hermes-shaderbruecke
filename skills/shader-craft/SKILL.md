@@ -214,8 +214,11 @@ When the user asks to learn, or asks "why does this line do that":
 - `compile_error`: the log uses the agent's line numbers; `source_excerpt` shows them numbered.
 - `flat: true` after a successful compile: `fragColor` is not written on every path, or it is
   written with a value that clamps to zero.
-- `flash.verdict: block`: more than three general flashes per second; slow the animation or lower
-  the contrast between states.
+- `flash.verdict: block`: more than three general flashes per second, as hard jumps or as a smooth
+  pulse; slow the animation or lower the contrast between states. `warn` with `flash.short`: a flash
+  too short to count; make it last longer or remove it. The check samples the first 1.5 s and the
+  average of the frame: it cannot see a strobe that starts later, stays in a part of the picture or
+  swaps between two parts. When the shader is built that way, tell the user it may flash.
 - `timeout`: the result names its `phase`. `frames` or `flash` means the shader is too slow per
   pixel, usually an unbounded or very long loop; use a constant bound. `compile` means very long
   unrolled loops or deep nesting. `start` means the host was busy: render again.

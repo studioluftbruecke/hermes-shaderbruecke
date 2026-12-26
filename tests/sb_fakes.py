@@ -15,13 +15,27 @@ if str(ROOT.parent) not in sys.path:
     sys.path.insert(0, str(ROOT.parent))
 
 import shaderbruecke as PLUGIN  # noqa: E402
-from shaderbruecke import renderer  # noqa: E402
+from shaderbruecke import checks, record, renderer  # noqa: E402
 
 SKY = ("// @slider sunHeight 0.0..1.0 = 0.4 step 0.01 \"Sun height\"\n"
        "void mainImage(out vec4 fragColor, in vec2 fragCoord) {\n"
        "  vec2 uv = fragCoord / iResolution.xy;\n"
        "  fragColor = vec4(uv.x, sunHeight + 0.2 * sin(iTime), uv.y, 1.0);\n"
        "}\n")
+
+
+
+def scan_of(lumas, sliders=None, values=None) -> dict:
+    """`BundleResult.flash` for frames of these luminances, drawn with these slider values."""
+    drawn = {slider["name"]: slider["default"] for slider in sliders or []}
+    return {"lumas": list(lumas), "reds": [0.0] * len(lumas), "times": renderer.flash_times(),
+            "values": {**drawn, **(values or {})}}
+
+
+def flash_none(source: str = "", tuned: dict | None = None) -> dict:
+    """What the real check stores for a shader that does not flash with these slider values."""
+    return checks.flash_report(scan_of([0.3] * renderer.FLASH_FRAMES, record.parse_sliders(source), tuned))
+
 
 SETTINGS = {"keep_versions": 5, "allow_project_writes": False, "credit_line": True,
             "author_name": "", "author_url": "", "starter_prompt": True}
@@ -50,7 +64,7 @@ class FakeBundle:
         thumb.write_bytes(b"RIFF fake")
         return renderer.BundleResult("ok", frames=frames, late=[{"t": 10.0, "moved": 0.3}],
                                      contact_sheet=str(sheet), thumb=str(thumb),
-                                     flash={"lumas": [0.3] * 61, "reds": [0.0] * 61, "fps": 60.0})
+                                     flash=scan_of([0.3] * renderer.FLASH_FRAMES, kwargs.get("sliders"), kwargs.get("values")))
 
 
 def fresh_profile(tmp_path: pathlib.Path, monkeypatch, settings: dict | None = None):

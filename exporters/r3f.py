@@ -6,44 +6,34 @@ from .header import build_header, display_name, effective_sliders, pascal
 
 
 def component(record: dict, *, credit: bool = True) -> str:
+    """Slider names appear only as properties and the title only in capitalised exports, so neither
+    can collide with a name the component uses itself."""
     name = pascal(record.get("name"))
     sliders = effective_sliders(record)
     header = build_header(record, "React Three Fiber (@react-three/fiber 9, three r187)", credit=credit)
-    if sliders:
-        props = "\n".join(f"  {slider['name']}?: number" for slider in sliders)
-        defaults = "\n".join(
-            f"  {slider['name']} = {slider['default']:g}," for slider in sliders)
-        destructure = ", ".join(f"{slider['name']} = {slider['default']:g}" for slider in sliders)
-        factory_args = ", ".join(f"{slider['name']}" for slider in sliders)
-        deps = ", ".join(f"{slider['name']}" for slider in sliders)
-    else:
-        props = "  // this shader has no sliders"
-        defaults = ""
-        destructure = ""
-        factory_args = ""
-        deps = ""
+    props = "\n".join(f"  {slider['name']}?: number" for slider in sliders) or "  // this shader has no sliders"
+    options = ", ".join(f"{slider['name']}: props.{slider['name']} ?? {slider['default']:g}" for slider in sliders)
+    deps = ", ".join(f"props.{slider['name']}" for slider in sliders)
     return f"""{header.strip()}
 
-import {{ useMemo, useRef }} from 'react'
-import {{ Canvas, useFrame, useThree }} from '@react-three/fiber'
-import type {{ ThreeElements }} from '@react-three/fiber'
-import * as THREE from 'three'
+import {{ useMemo }} from 'react'
+import * as fiber from '@react-three/fiber'
 import {{ create{name}Material }} from './{name}Material.js'
 
 export type {name}Props = {{
 {props}
 }}
 
-export function {name}Background({{ {destructure} }}: {name}Props) {{
+export function {name}Background(props: {name}Props) {{
   const material = useMemo(
-    () => create{name}Material({{ {factory_args} }}),
+    () => create{name}Material({{ {options} }}),
     [{deps}]
   )
-  const size = useThree((state) => state.size)
+  const size = fiber.useThree((state) => state.size)
 
   material.setSize(size.width, size.height)
 
-  useFrame((state) => material.update(state.clock.elapsedTime))
+  fiber.useFrame((state) => material.update(state.clock.elapsedTime))
 
   return (
     <mesh>
@@ -56,9 +46,9 @@ export function {name}Background({{ {destructure} }}: {name}Props) {{
 /** Full-screen {display_name(record)} background for an existing Canvas: `<{name}Background />`. */
 export function {name}(props: {name}Props = {{}}) {{
   return (
-    <Canvas orthographic camera={{{{ position: [0, 0, 1], left: -1, right: 1, top: 1, bottom: -1, near: 0.1, far: 10 }}}}>
+    <fiber.Canvas orthographic camera={{{{ position: [0, 0, 1], left: -1, right: 1, top: 1, bottom: -1, near: 0.1, far: 10 }}}}>
       <{name}Background {{...props}} />
-    </Canvas>
+    </fiber.Canvas>
   )
 }}
 """

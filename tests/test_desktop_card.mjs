@@ -111,7 +111,7 @@ check('drawsCard reads the action the way the handler does', () => {
 check('a play result gives the card its id, version, name, sliders and tuned values', () => {
   for (const result of [PLAY, JSON.stringify(PLAY)]) {
     equal(cardMeta('shader_library', { action: 'play', id: 'ember', version: 3 }, result),
-      { id: 'ember', version: 3, name: 'Ember ridges', sliders: SLIDERS, tunedValues: { glow: 1.5 }, argsSource: '', autoplay: false },
+      { id: 'ember', version: 3, name: 'Ember ridges', sliders: SLIDERS, tunedValues: { glow: 1.5 }, argsSource: '' },
       typeof result)
   }
 })
@@ -119,7 +119,7 @@ check('a play result gives the card its id, version, name, sliders and tuned val
 check('an import result never plays the pasted original, only the converted frag', () => {
   for (const result of [IMPORT, JSON.stringify(IMPORT)]) {
     equal(cardMeta('shader_library', { action: 'import', source: '/*{ "ISF": 1 }*/ void main(){}', name: 'x' }, result),
-      { id: 'pasted', version: 1, name: 'Pasted glow', sliders: SLIDERS, tunedValues: {}, argsSource: '', autoplay: false },
+      { id: 'pasted', version: 1, name: 'Pasted glow', sliders: SLIDERS, tunedValues: {}, argsSource: '' },
       typeof result)
   }
 })
@@ -131,7 +131,7 @@ check('a render result keeps the source and name from its arguments', () => {
     { name: 'speed', min: 0, max: 3, default: 1, step: null, label: null }
   ]
   equal(cardMeta('shader_render', { source: SOURCE, name: 'Ember' }, { ...RENDER, sliders: [] }),
-    { id: 'ember', version: 4, name: 'Ember', sliders: parsed, tunedValues: {}, argsSource: SOURCE, autoplay: false },
+    { id: 'ember', version: 4, name: 'Ember', sliders: parsed, tunedValues: {}, argsSource: SOURCE },
     'render')
 })
 

@@ -148,3 +148,31 @@ def test_line_numbers_survive_block_comments():
               "  while (1) { }\n}")
     findings = CHECKS.lint(source)
     assert [(f.rule, f.line) for f in findings] == [("while-true", 4)]
+
+
+BOUND = ("{}\nvoid mainImage(out vec4 fragColor, in vec2 fragCoord) {{\n"
+         "  for (int i = 0; i < STEPS; i++) {{ fragColor = vec4(0.5); }}\n}}")
+DEFINES = [
+    ("#define STEPS 64", True),
+    ("  #  define STEPS 64 // steps", True),
+    ("#define STEPS (0x40)", True),
+    ("#define STEPS 64u\r", True),
+    ("#ifdef HQ\n#define STEPS 128\n#else\n#define STEPS 32\n#endif", True),
+    ("#define STEPS int(iTime)", False),
+    ("#define STEPS steps", False),
+    ("#define STEPS 64\n#undef STEPS\n#define STEPS int(iTime * 1e9)", False),
+    ("#define STEPS_MAX 64", False),
+    ("// #define STEPS 64", False),
+]
+
+
+def test_a_define_with_a_number_bounds_a_loop():
+    for define, bounded in DEFINES:
+        rules = [f.rule for f in CHECKS.lint(BOUND.format(define))]
+        assert rules == ([] if bounded else ["for-bound"]), define
+
+
+def test_nested_and_unclosed_loop_headers_are_still_judged():
+    nested = "for (int i = int(f(1, 2)); i < 4; i++) { for (int j = 0; j < n; j++) { } }"
+    assert [(f.rule, f.line) for f in CHECKS.lint("\n" + nested)] == [("for-bound", 2)]
+    assert [f.line for f in CHECKS.lint("#define LOOP for(int i=0;i<4;i++\nfor (int j = 0; j < n; j++) { }")] == [2]

@@ -10,8 +10,10 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
+sys.path.insert(0, str(ROOT / "tests"))
 
 from shaderbruecke import record  # noqa: E402
+from sb_fakes import flash_none  # noqa: E402
 
 SOURCE = ("// @slider glow 0.0..1.0 = 0.25\n"
           "void mainImage(out vec4 fragColor, in vec2 fragCoord) { fragColor = vec4(glow); }\n")
@@ -31,7 +33,7 @@ def save(conn, base, shader_id, version, *, name="glow", source=SOURCE, thumb=Tr
     doc = {"id": shader_id, "version": version, "name": name, "source": source,
            "sliders": record.parse_sliders(source), "tuned_values": {}, "channels": [],
            "provenance": {"origin": "agent", "licence": None, "parent": None},
-           "checks": {"status": "ok", "flat": False, "flash": {"verdict": "none"}, "motion": {"verdict": "moving"}},
+           "checks": {"status": "ok", "flat": False, "flash": flash_none(source), "motion": {"verdict": "moving"}},
            "edited_by": "agent", "author_kind": "agent", "created_at": f"2026-11-0{version}T10:00:00Z", "files": files}
     doc.update(extra)
     record.save(conn, doc)
@@ -199,7 +201,8 @@ def test_library_ids_lists_every_id_the_paged_query_returns(client, tmp_path):
 
 
 def test_settings_route_answers_the_starter_prompt_switch(client, monkeypatch):
-    from shaderbruecke import settings
+    from shaderbruecke.dashboard import plugin_api
+    settings = sys.modules[f"{plugin_api._PACKAGE}.settings"]  # the copy the routes run
     assert client.get("/api/settings").json() == {"starter_prompt": True}
     monkeypatch.setattr(settings, "_raw_settings", lambda: {"starter_prompt": False})
     assert client.get("/api/settings").json() == {"starter_prompt": False}

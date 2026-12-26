@@ -10,9 +10,11 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
+sys.path.insert(0, str(ROOT / "tests"))
 
 import shaderbruecke  # noqa: E402
 from shaderbruecke import library, record  # noqa: E402
+from sb_fakes import flash_none  # noqa: E402
 
 SOURCE = ("// @slider glow 0.0..1.0 = 0.25 \"Glow\"\n"
           "void mainImage(out vec4 fragColor, in vec2 fragCoord) { fragColor = vec4(glow); }\n")
@@ -21,7 +23,7 @@ SOURCE = ("// @slider glow 0.0..1.0 = 0.25 \"Glow\"\n"
 def doc(**extra):
     base = {"id": "a-glow", "version": 2, "name": "glow", "source": SOURCE, "sliders": record.parse_sliders(SOURCE),
             "tuned_values": {"glow": 0.4}, "provenance": {"origin": "agent", "licence": "CC-BY-4.0", "parent": None},
-            "checks": {"status": "ok", "flash": {"verdict": "none"}}, "author_kind": "agent",
+            "checks": {"status": "ok", "flash": flash_none(SOURCE, {"glow": 0.4})}, "author_kind": "agent",
             "created_at": "2026-11-09T00:00:00Z", "files": {}}
     base.update(extra)
     return base
@@ -88,9 +90,9 @@ def lib(tmp_path, monkeypatch):
         meta = {**record.new_meta(shader_id, kwargs["name"]), **(kwargs.get("meta_defaults") or {})}
         record.save_meta(conn_, meta)
         record.save(conn_, {"id": shader_id, "version": 1, "name": kwargs["name"], "source": kwargs["source"],
-                            "sliders": record.parse_sliders(kwargs["source"]), "tuned_values": {},
+                            "sliders": record.parse_sliders(kwargs["source"]), "tuned_values": kwargs["tuned"],
                             "provenance": {"origin": "agent", "licence": meta["licence"], **kwargs["provenance"]},
-                            "checks": {"status": "ok", "flash": {"verdict": "none"}},
+                            "checks": {"status": "ok", "flash": flash_none(kwargs["source"], kwargs["tuned"])},
                             "author_kind": kwargs["author_kind"], "created_at": "2026-11-09T00:00:00Z",
                             "files": {"frag": "/x/shader.frag"}})
         return {"success": True, "id": shader_id, "version": 1}

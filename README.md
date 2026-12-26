@@ -45,8 +45,9 @@ on. When Hermes runs on a server, install the plugin in both places, on the same
   Desktop half arrives switched off; switch it on there.
 - No Hermes on the Desktop computer: Capabilities → Plugins → Install from Git with the URL; to
   update, the same with Advanced → Force reinstall. Desktop's Update button updates the server only.
-- After an update on the server, Desktop chats and the plugin's routes keep the old code: in
-  Capabilities → Plugins, switch **Agent in <profile>** off and on, then start a new chat.
+- After an update on the server: in Capabilities → Plugins, switch **Agent in <profile>** off and
+  on, then start a new chat. New chats and the Shaderbrücke page then run the new code. If the page
+  still behaves as before, restart Hermes once.
 - Same version in both places? Compare the Version column of `hermes plugins list` on the Desktop
   computer and `hermes -p <profile> plugins list` on the server, or run
   `git -C ~/.hermes/profiles/<profile>/plugins/shaderbruecke log -1 --oneline` on each
@@ -104,6 +105,24 @@ In Desktop, Settings → Plugins → Shaderbrücke holds the sidebar row: **Show
   two children run at a time per profile; a third call waits up to 120 s and says so. One shader gets
   three browser attempts in 15 minutes, failed compiles included, before `keep_iterating=true` is
   required. Shader code never leaves the machine.
+- **What the flash check sees.** A shader plays by itself only when its check found no flashing: no
+  more than two flashes in any second, where a flash is a pair of opposing changes of 10 % relative
+  luminance or more with the darker state below 80 % (the WCAG 2.3.1 definition). A shader with three
+  waits for a click, and one with more is blocked. A single very short flash also waits for a click,
+  because the check can miss others like it. A result counts only for the slider values it was measured
+  with; after a change the shader waits for a click until the new values are checked.
+- **What the flash check cannot see.** It looks at the first 1.5 seconds, at 191 small pictures
+  taken at slightly uneven times, and at the average brightness of each. It misses:
+  - flashing that starts later than 1.5 seconds;
+  - flashing in one part of the picture that changes the average by less than 10 %;
+  - two parts that swap, for example a left and a right half that take turns being bright: the
+    average stays the same, however strongly it flashes;
+  - some flashes that last less than 1/125 of a second (8 milliseconds): the shorter they are, the
+    more often it misses them;
+  - flashing you cause yourself while it plays, with the mouse or a slider you are moving.
+
+  It is a safeguard, not a medical guarantee. If flashing light is a risk for you, turn on "reduce
+  motion" in your system, which stops all autoplay.
 - **Vendored three.js r187 (MIT, 4.5 MB).** `headless/vendor/three-r187/` carries the four build
   files and the transpiler unmodified, used **only server-side** for proofs and the TSL transpile:
   the plugin serves them over the DevTools pipe to its own headless Chromium child, never to
@@ -140,8 +159,8 @@ In Desktop, Settings → Plugins → Shaderbrücke holds the sidebar row: **Show
   `.tsl.js` file.
 - **Background work.** Saving slider values (the card, the page or the Lab) starts a thumbnail
   refresh for that version in a daemon thread of the process that serves the plugin's API; it
-  renders one frame in a Chromium child after the request has answered, and saves that arrive
-  while it runs join it. The **Make previews** and **Add** buttons on the Shaderbrücke page's notices
+  renders the preview and the flash scan in a Chromium child after the request has answered, and saves that arrive
+  while it runs join it. The **Make previews**, **Check now** and **Add** buttons on the Shaderbrücke page's notices
   (and `hermes shaderbruecke thumbs|adopt`) start a job over the whole library the same way, one
   Chromium child per item and at most two at a time. Jobs are recorded in the plugin database, end
   with their last item and never start on their own.

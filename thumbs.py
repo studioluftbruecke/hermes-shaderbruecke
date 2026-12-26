@@ -21,7 +21,7 @@ import threading
 from pathlib import Path
 from typing import Callable
 
-from . import jobs, record, renderer
+from . import checks, jobs, library, record, renderer
 
 
 def version_folder(base: Path, doc: dict) -> Path:
@@ -42,23 +42,25 @@ def data_url(path: Path | None) -> str | None:
 
 
 def missing(conn: sqlite3.Connection) -> list[dict]:
-    """`{id, version}` of every version without a thumb on disk, newest shaders first."""
-    out = []
-    for doc in record.all_versions(conn):
-        if record.thumb_path(doc) is None:
-            out.append({"id": doc["id"], "version": int(doc["version"]),
-                        "created_at": doc.get("created_at") or ""})
-    out.sort(key=lambda item: (item["created_at"], item["version"]), reverse=True)
-    return [{"id": item["id"], "version": item["version"]} for item in out]
+    """`{id, version}` of every version without a thumb on disk or a flash verdict for its slider
+    values: the latest version of each shader first (the one the page shows), newest first."""
+    docs = record.all_versions(conn)
+    newest: dict[str, int] = {}
+    for doc in docs:
+        newest[doc["id"]] = max(int(doc["version"]), newest.get(doc["id"], 0))
+    out = [doc for doc in docs if record.thumb_path(doc) is None or library.flash_verdict(doc) is None]
+    out.sort(key=lambda doc: (int(doc["version"]) == newest[doc["id"]], doc.get("created_at") or "",
+                              int(doc["version"])), reverse=True)
+    return [{"id": doc["id"], "version": int(doc["version"])} for doc in out]
 
 
 def make_thumb(conn: sqlite3.Connection, base: Path, shader_id: str, version: int, *,
-               values: dict | None = None,
                render: Callable[..., renderer.BundleResult] | None = None) -> dict | None:
-    """Render one version's thumb with its effective values (or `values`) and store it.
+    """Render one version's thumb with its effective values, check those for flashes, and store both.
 
     The browser runs in a scratch folder, so the version keeps its own `browser.log`; only
-    `thumb.webp` is moved in. Returns None on success or `{"error": reason}`.
+    `thumb.webp` is moved in. Returns None on success or `{"error": reason}`. When a slider was
+    saved meanwhile, nothing is stored: a check of the new values may already be there.
     """
     doc = record.get_version(conn, shader_id, version)
     if doc is None:
@@ -67,11 +69,11 @@ def make_thumb(conn: sqlite3.Connection, base: Path, shader_id: str, version: in
     if not folder.is_dir():
         return {"error": "the version folder is missing"}
     render = render or renderer.render_thumb
-    effective = record.effective_values(doc) if values is None else values
+    values = record.effective_values(doc)
     with tempfile.TemporaryDirectory(prefix="sb-thumb-", dir=renderer.short_temp_base()) as scratch:
         with renderer.chromium_slots(Path(base) / "locks"):
             result = render(doc.get("source") or "", Path(scratch), sliders=doc.get("sliders") or [],
-                            values=effective)
+                            values=values)
         if result.status != "ok" or not result.thumb:
             return {"error": result.detail or f"render ended in {result.status}"}
         target = folder / renderer.THUMB_NAME
@@ -79,12 +81,12 @@ def make_thumb(conn: sqlite3.Connection, base: Path, shader_id: str, version: in
             doc = record.get_version(conn, shader_id, version)
             if doc is None or not folder.is_dir():
                 return {"error": "the version no longer exists"}
+            if record.effective_values(doc) != values:
+                return {"error": "a slider was saved during the check"}
             shutil.move(result.thumb, target)
-            files = dict(doc.get("files") or {})
-            if files.get("thumb") != str(target):
-                files["thumb"] = str(target)
-                doc["files"] = files
-                record.update(conn, doc)
+            doc["files"] = {**(doc.get("files") or {}), "thumb": str(target)}
+            doc["checks"] = {**(doc.get("checks") or {}), "flash": checks.flash_report(result.flash)}
+            record.update(conn, doc)
     return None
 
 

@@ -12,12 +12,14 @@ exactly those files, the verdict is written next to them as `proof.json`, and a 
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import json
 import os
 import shutil
 import sqlite3
 import stat
+import uuid
 from pathlib import Path
 
 from . import record, renderer, unattended
@@ -68,36 +70,42 @@ def dest_decision(dest, filenames, *, overwrite: bool = False, allow_writes: boo
 def write_into(dest, filename: str, data: bytes, *, overwrite: bool = False) -> str:
     """Write `data` as `dest/filename` without following a link out of `dest`; returns the path.
 
-    The target is created exclusively with `O_NOFOLLOW`, so a symlink planted after
+    A new file is created exclusively with `O_NOFOLLOW`, so a symlink planted after
     `dest_decision` ran is refused, not followed. With `overwrite`, an existing regular file is
-    unlinked first, so a hard link to a file elsewhere is replaced instead of written through.
+    replaced in one step by a finished file beside it: a failed write leaves it as it was, and a
+    hard link to a file elsewhere is replaced instead of written through.
     Raises `ValueError` with a sentence for the user on every refusal.
     """
     folder = Path(str(dest))
     if Path(filename).name != filename or filename in {"", ".", ".."}:
         raise ValueError(f"{filename!r} is not a plain file name")
     target = folder / filename
+    created = None
     try:
-        found = os.lstat(target)
-    except FileNotFoundError:
-        found = None
-    if found is not None:
-        if stat.S_ISLNK(found.st_mode):
-            raise ValueError(f"{target} is a symlink; remove it first (a write never follows a link)")
-        if not stat.S_ISREG(found.st_mode):
-            raise ValueError(f"{target} exists and is not a regular file")
-        if not overwrite:
-            raise ValueError(f"{target} already exists; pass overwrite=true to replace")
-        os.unlink(target)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-    try:
-        fd = os.open(target, flags, 0o644)
-    except FileExistsError as exc:
-        raise ValueError(f"{target} appeared while writing; nothing was replaced") from exc
+        found = os.lstat(target) if os.path.lexists(target) else None
+        if found is not None:
+            if stat.S_ISLNK(found.st_mode):
+                raise ValueError(f"{target} is a symlink; remove it first (a write never follows a link)")
+            if not stat.S_ISREG(found.st_mode):
+                raise ValueError(f"{target} exists and is not a regular file")
+            if not overwrite:
+                raise ValueError(f"{target} already exists; pass overwrite=true to replace")
+        path = target if found is None else folder / f".{filename}.{uuid.uuid4().hex[:8]}.tmp"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+        created = path
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if path != target:
+            os.replace(path, target)
     except OSError as exc:
+        if created is not None:
+            with contextlib.suppress(OSError):
+                os.unlink(created)
+        if isinstance(exc, FileExistsError):
+            raise ValueError(f"{target} appeared while writing; nothing was replaced") from exc
         raise ValueError(f"{target} could not be written: {exc.strerror}") from exc
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(data)
     return str(target)
 
 
@@ -352,16 +360,25 @@ def export_dir(base: Path, shader_id: str, version: int, target: str) -> Path:
     return record.version_dir(base, shader_id, version) / "exports" / target
 
 
-def read_proof(base: Path, shader_id: str, version: int, target: str) -> dict | None:
-    """The ProofResult stored by the last export of this target, or None."""
-    if not record.valid_id(shader_id) or target not in registry.EXPORT_TARGETS:
-        return None
-    path = export_dir(base, shader_id, version, target) / PROOF_FILE
+def export_inputs(document: dict, settings: dict) -> str:
+    """A digest of everything an exporter reads from the version (as `export_view` returns it) and
+    the settings: two exports with the same digest have the same text."""
+    read = {key: document.get(key) for key in ("id", "version", "name", "source", "sliders", "channels", "provenance")}
+    read.update(values=record.effective_values(document), credit=bool(settings.get("credit_line", True)))
+    return _sha256(json.dumps(read, sort_keys=True).encode("utf-8"))
+
+
+def stored_export(base: Path, document: dict, target: str, settings: dict) -> tuple[Path, dict] | None:
+    """The main file and the ProofResult of the last export of this target, or None when there is
+    none or the shader or the settings changed since (new slider values, name, licence, author)."""
+    folder = export_dir(base, document["id"], int(document["version"]), target)
+    path = folder / registry.EXPORT_TARGETS[target].main_file.format(name=pascal(document.get("name")))
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        proof = json.loads((folder / PROOF_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) else None
+    current = isinstance(proof, dict) and proof.get("inputs") == export_inputs(document, settings)
+    return (path, proof) if current and path.is_file() else None
 
 
 # --- the export ----------------------------------------------------------------------------------
@@ -520,7 +537,8 @@ def _export(conn: sqlite3.Connection, base: Path, shader_id: str, target: str, *
     proof = prove(document, target_row, files, out_dir)
     if target_row.proof == "embedded-three":
         outputs = _finish_handoff(document, target_row, files, options, proof, out_dir)
-    (out_dir / PROOF_FILE).write_text(json.dumps(proof, indent=2), encoding="utf-8")
+    (out_dir / PROOF_FILE).write_text(json.dumps({**proof, "inputs": export_inputs(document, settings)}, indent=2),
+                                      encoding="utf-8")
 
     written = []
     for filename in outputs:

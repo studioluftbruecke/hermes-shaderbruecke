@@ -7,7 +7,7 @@ wall-clock deadline covers launch, compile, draw and readback; when it passes, t
 process group is killed. Shader code never leaves this machine.
 
 `render()` compiles a shader on `about:blank` with the header/footer below and returns one
-frame. `render_bundle()` renders the three contact-sheet frames, a NaN pass and a one-second
+frame. `render_bundle()` renders the three contact-sheet frames, a NaN pass and a short
 flash scan in the same browser session. `run_page()` opens a page from a local folder and
 evaluates an expression there, which is how the offline three.js proof harness
 (`headless/harness.html`) runs: the browser asks this process for every file over the DevTools
@@ -125,7 +125,7 @@ return out;
 })()"""
 
 # The render bundle: three frames for the contact sheet, a float pass for a NaN verdict, and a
-# one-second scan that only returns numbers (the flash verdict is computed in Python).
+# short scan that only returns numbers (the flash verdict is computed in Python).
 # The expression only installs `window.__sbBundle`; Python then calls its steps one by one
 # (compile, frames, flash), so a deadline always knows which phase was running.
 _BUNDLE_JS = """(() => {
@@ -329,7 +329,7 @@ out.draw_ms = Math.round((drawTimes.reduce((a, b) => a + b, 0) / drawTimes.lengt
 return { status: out.status };
 },
 
-// One second of small frames: luminance and saturated-red share per frame, numbers only.
+// The flash scan, many small frames: luminance and saturated-red share per frame, numbers only.
 flash() {
 const flash = build(CFG.flash_width, CFG.flash_height);
 if (flash === null || flash.error) {
@@ -338,15 +338,15 @@ if (flash === null || flash.error) {
   return out;
 }
 const luma = [], red = [];
-for (let i = 0; i < CFG.flash_frames; i++) {
-  setTime(flash, i / CFG.flash_fps);
+for (const t of CFG.flash_times) {
+  setTime(flash, t);
   flash.gl.drawArrays(flash.gl.TRIANGLES, 0, 3);
   const px = new Uint8Array(flash.w * flash.h * 4);
   flash.gl.readPixels(0, 0, flash.w, flash.h, flash.gl.RGBA, flash.gl.UNSIGNED_BYTE, px);
   luma.push(Math.round(relativeLuminance(px) * 10000) / 10000);
   red.push(redShare(px));
 }
-out.flash = { lumas: luma, reds: red, fps: CFG.flash_fps };
+out.flash = { lumas: luma, reds: red };
 return out;
 },
 
@@ -512,7 +512,7 @@ _PHASE_HINTS = {
                 "nesting make the driver slow"),
     "frames": ("drawing the frames did not finish; most likely an unbounded or very long loop "
                "(use constant loop bounds) or too much work per pixel"),
-    "flash": ("the flash scan (one second of small frames) did not finish; the shader is too slow "
+    "flash": ("the flash scan (1.5 s of small frames) did not finish; the shader is too slow "
               "per frame"),
     "render": ("the render did not finish; most likely an unbounded or very long loop (use "
                "constant loop bounds)"),
@@ -934,17 +934,28 @@ def _write_data_url(data: str, path: Path) -> str | None:
 THUMB_SIZE = (320, 180)
 THUMB_QUALITY = 0.8
 THUMB_TIME = 1.0
+# The flash scan: 1.5 s of small frames, which holds more than three flashes of any strobe faster
+# than three per second.
+FLASH_FPS = 127.0
+FLASH_FRAMES = 191
 THUMB_NAME = "thumb.webp"
+
+
+def flash_times() -> list[float]:
+    """When the scan looks, in seconds. Evenly spaced frames are blind to a strobe in step with them:
+    at 120 a second every short flash of 12, 15, 20, 24 or 30 Hz falls between two frames, and an even
+    127 still misses 127 Hz, which a 60 Hz screen shows as 7 flashes a second. So each frame comes
+    late by an irregular share of a frame, the same in every run."""
+    return [(i + i * i * 0.6180339887498949 % 1.0) / FLASH_FPS for i in range(FLASH_FRAMES)]
 
 
 def render_bundle(source: str, out_dir: Path, *, times: tuple[float, ...] = (0.0, 1.0, 2.5),
                   late_times: tuple[float, ...] = (10.0, 30.0),
-                  width: int = 512, height: int = 288, flash_frames: int = 61,
-                  flash_fps: float = 60.0, sheet_cell: int = 384,
+                  width: int = 512, height: int = 288, sheet_cell: int = 384,
                   sliders: list[dict] | None = None, values: dict[str, float] | None = None,
                   timeout_s: float = 30.0,
                   phases: tuple[str, ...] = ("compile", "frames", "flash", "thumb")) -> BundleResult:
-    """Three frames plus a contact sheet, a NaN pass, a one-second flash scan and the library
+    """Three frames plus a contact sheet, a NaN pass, a flash scan and the library
     thumbnail (`thumb.webp`, 320x180 at t = 1 s), one browser.
 
     The steps run as separate evaluations (compile, frames, flash, thumb), so a timeout names the
@@ -962,7 +973,7 @@ def render_bundle(source: str, out_dir: Path, *, times: tuple[float, ...] = (0.0
     cfg = {"header": header, "footer": FOOTER, "vertex": VERTEX, "source": source,
            "width": width, "height": height, "times": list(times), "late_times": list(late_times),
            "sheet_cell": sheet_cell,
-           "flash_width": 64, "flash_height": 36, "flash_frames": flash_frames, "flash_fps": flash_fps,
+           "flash_width": 64, "flash_height": 36, "flash_times": flash_times(),
            "sliders": slider_values, "thumb_time": THUMB_TIME, "thumb_width": THUMB_SIZE[0],
            "thumb_height": THUMB_SIZE[1], "thumb_quality": THUMB_QUALITY}
     expression = _BUNDLE_JS.replace("__CFG__", json.dumps(cfg))
@@ -1009,7 +1020,6 @@ def render_bundle(source: str, out_dir: Path, *, times: tuple[float, ...] = (0.0
                           renderer=data.get("renderer"), detail=data.get("error") or data.get("detail"),
                           slot_wait_ms=child.slot_wait_ms)
     if status != "ok":
-        result.flash = data.get("flash") or {}
         return result
     for frame in data.get("frames", []):
         png_path = _write_data_url(frame.pop("png", ""), out_dir / f"frame-t{frame['t']:g}.png")
@@ -1018,7 +1028,8 @@ def render_bundle(source: str, out_dir: Path, *, times: tuple[float, ...] = (0.0
     result.late = data.get("late") or []
     result.contact_sheet = _write_data_url(data.get("contact_sheet", ""), out_dir / "contact-sheet.png")
     result.thumb = write_webp(data.get("thumb", ""), out_dir / THUMB_NAME)
-    result.flash = data.get("flash") or {}
+    if data.get("flash"):
+        result.flash = {**data["flash"], "times": cfg["flash_times"], "values": slider_values}
     return result
 
 
@@ -1033,10 +1044,10 @@ def write_webp(data: str, path: Path) -> str | None:
 
 def render_thumb(source: str, out_dir: Path, *, sliders: list[dict] | None = None,
                  values: dict[str, float] | None = None, timeout_s: float = 30.0) -> BundleResult:
-    """Only the thumbnail: compile, draw t = 1 s with `values`, write `<out_dir>/thumb.webp`.
-    Used by the backfill and the refresh after slider tuning."""
+    """The thumbnail and the flash scan with `values`: what a stored version needs to be shown and
+    to play by itself. Used by the backfill, the refresh after slider tuning and the re-check."""
     return render_bundle(source, out_dir, sliders=sliders, values=values, timeout_s=timeout_s,
-                         phases=("compile", "thumb"))
+                         phases=("compile", "flash", "thumb"))
 
 
 # The origin a local page is served under. `.invalid` never resolves, so a request the page

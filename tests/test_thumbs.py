@@ -10,7 +10,9 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
+sys.path.insert(0, str(ROOT / "tests"))
 
+from sb_fakes import flash_none, scan_of  # noqa: E402
 from shaderbruecke import record, renderer, thumbs  # noqa: E402
 
 SOURCE = ("// @slider glow 0.0..1.0 = 0.25\n"
@@ -30,7 +32,8 @@ class FakeRender:
         path = pathlib.Path(out_dir) / renderer.THUMB_NAME
         path.write_bytes(WEBP)
         (pathlib.Path(out_dir) / "browser.log").write_text("thumb run")
-        return renderer.BundleResult("ok", thumb=str(path))
+        return renderer.BundleResult("ok", thumb=str(path),
+                                     flash=scan_of([0.3] * renderer.FLASH_FRAMES, sliders, values))
 
 
 @pytest.fixture
@@ -53,7 +56,7 @@ def save_version(conn, base, shader_id, version, *, tuned=None, thumb=False, **e
         files["thumb"] = str(folder / "thumb.webp")
     doc = {"id": shader_id, "version": version, "name": "glow", "source": SOURCE,
            "sliders": record.parse_sliders(SOURCE), "tuned_values": tuned or {}, "channels": [],
-           "provenance": {"origin": "agent", "licence": None, "parent": None}, "checks": {"status": "ok"},
+           "provenance": {"origin": "agent", "licence": None, "parent": None}, "checks": {"status": "ok", "flash": flash_none(SOURCE, tuned)},
            "edited_by": "agent", "created_at": f"2026-11-0{version}T00:00:00Z", "files": files}
     doc.update(extra)
     return record.save(conn, doc)

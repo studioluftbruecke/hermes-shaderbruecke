@@ -5,16 +5,18 @@
 // merge only when the cache still carries the cursor the button showed.
 //
 // usage: node tests/test_desktop_library_pages.mjs   (one JSON line per case, exits 1 on a failure)
-import { check, equal, finish, loadPlugin } from './desktop_harness.mjs'
+import { check, equal, finish, installBrowser, loadPlugin } from './desktop_harness.mjs'
 
 const cache = new Map()
 let options = null
+let stale = []
 globalThis.__sbSdk = {
   TOOL_MEDIA_RENDERER_AREA: 'transcript.toolMedia',
   useQueryClient: () => ({ getQueryData: k => cache.get(JSON.stringify(k)) }),
+  queryClient: { invalidateQueries: ({ queryKey }) => { stale.push(queryKey.slice(1).join('/')) } },
   useQuery: given => { options = given; return {} }
 }
-const p = await loadPlugin(['useLibrary', 'mergePage'])
+const p = await loadPlugin(['useLibrary', 'mergePage', 'ThumbsNotice', 'refreshAfterTuning', 'patchShader'])
 
 const PAGE = 48
 let server = []
@@ -70,6 +72,36 @@ await check('a refetch with nothing merged meanwhile replays the pages it starte
   while (true) { await flush(); if (!gates.length) break; await release(0) }
   const data = await running
   equal([data.pages, ids(data).length], [2, 96], 'two pages')
+})
+
+await check('shaders only an earlier flash check passed are named, with a button that checks them', () => {
+  const notice = given => JSON.stringify(p.ThumbsNotice({ jobId: '', onStart() {}, onDismiss() {}, onDone() {}, ...given }))
+  const old = notice({ missing: 1, unchecked: 2 })
+  equal([old.includes('2 shaders need the current flash check'), old.includes('Check now')], [true, true], old)
+  const plain = notice({ missing: 1, unchecked: 0 })
+  equal([plain.includes('1 shader has no preview image yet'), plain.includes('Make previews')], [true, true], plain)
+  equal(notice({ missing: 0, unchecked: 0 }), 'null', 'nothing to do')
+})
+
+await check('a running check says how many versions are left and which come first', () => {
+  const useQuery = globalThis.__sbSdk.useQuery
+  globalThis.__sbSdk.useQuery = () => ({ data: { state: 'running', done: 3, total: 10 } })
+  const text = JSON.stringify(p.ThumbsNotice({ missing: 0, unchecked: 4, jobId: 'j', onStart() {}, onDismiss() {}, onDone() {} }))
+  globalThis.__sbSdk.useQuery = useQuery
+  equal([text.includes('7 left'), text.includes('newest version of each shader comes first')], [true, true], text)
+})
+
+await check('tuning, a rename and a licence make the sheet ask again which exports still fit', async () => {
+  installBrowser()
+  stale = []
+  p.refreshAfterTuning('sky')
+  equal(stale.includes('targets/sky'), true, stale.join())
+  for (const answer of [{}, { detail: { row: { id: 'sky' } } }]) {
+    stale = []
+    p.setApi({ rest: async () => answer })
+    await p.patchShader({ ...globalThis.__sbSdk.queryClient, setQueryData() {} }, 'sky', { name: 'dusk' })
+    equal(stale.includes('targets/sky'), true, stale.join())
+  }
 })
 
 finish()

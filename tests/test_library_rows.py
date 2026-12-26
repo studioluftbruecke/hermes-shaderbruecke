@@ -7,15 +7,19 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent))
+sys.path.insert(0, str(ROOT / "tests"))
 
 from shaderbruecke import library  # noqa: E402
+from sb_fakes import flash_none  # noqa: E402
+
+GLOWS = flash_none("// @slider glow 0..1 = 0.5")
 
 
 def doc(**extra):
     base = {"id": "s1", "version": 2, "name": "dusk", "source": "a\nb\nc\n",
             "sliders": [{"name": "glow", "min": 0, "max": 1, "default": 0.5, "step": None}],
             "provenance": {"origin": "agent", "licence": None, "parent": None},
-            "checks": {"status": "ok", "flat": False, "flash": {"verdict": "none"}},
+            "checks": {"status": "ok", "flat": False, "flash": GLOWS},
             "created_at": "2026-11-09T10:00:00Z", "files": {}}
     base.update(extra)
     return base
@@ -29,8 +33,8 @@ def meta(**extra):
 
 
 @pytest.mark.parametrize("checks, expected, plays", [
-    ({"status": "ok", "flat": False, "flash": {"verdict": "none"}}, [], True),
-    ({"status": "ok", "flat": True, "flash": {"verdict": "none"}}, ["flat"], True),
+    ({"status": "ok", "flat": False, "flash": GLOWS}, [], True),
+    ({"status": "ok", "flat": True, "flash": GLOWS}, ["flat"], True),
     ({"status": "ok", "flat": False, "flash": {"verdict": "warn"}}, ["flash_warn"], False),
     ({"status": "ok", "flat": False, "flash": {"verdict": "block"}}, ["flash_block"], False),
     ({"status": "ok", "flat": False}, ["legacy"], False),

@@ -163,5 +163,5 @@ def test_the_agent_handoff_is_proven_on_its_embedded_module(tmp_path, monkeypatc
     assert str(tmp_path) not in text
     first = proof["grid"][0]
     assert f"| 1 | top left | {first[0]:.1f} | {first[1]:.1f} | {first[2]:.1f} |" in text
-    stored = EXPORTING.read_proof(base, "sky", 1, "agent")
+    stored = json.loads((folder / EXPORTING.PROOF_FILE).read_text(encoding="utf-8"))
     assert stored["verdict"] == "match" and stored["checks"] == proof["checks"]

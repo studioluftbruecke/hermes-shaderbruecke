@@ -45,26 +45,14 @@ def _document(conn: sqlite3.Connection, shader_id: str, version: int | None) -> 
     return export_view(document, record.get_meta(conn, shader_id), _settings())
 
 
-def _tuned(document: dict) -> dict:
-    tuned = document.get("tuned_values")
-    if tuned is None:  # rows written before v0.1.1 kept the human's values here
-        tuned = document.get("slider_values") or {}
-    return dict(tuned)
-
-
-def _proof(base: Path, shader_id: str, version: int, target: str) -> dict | None:
-    stored = _exporting().read_proof(base, shader_id, version, target)
-    if not stored:
-        return None
-    return {"verdict": stored.get("verdict") or "not_proven", "why": stored.get("why") or ""}
-
-
 def targets_for(conn: sqlite3.Connection, base: Path, shader_id: str,
                 version: int | None = None) -> dict:
-    """The export registry as JSON, what this version has on disk, and each target's stored proof.
+    """The export registry as JSON, which targets have an export of the version as it is now, and
+    each one's stored proof.
 
-    The payload also names the shader, its sliders and the human's tuned values, so the Desktop
-    card can draw itself from this one call.
+    The payload also names the shader, its sliders and the human's tuned values, and whether the
+    version may play by itself with them (`library.autoplay`): the Desktop card starts on this
+    answer, never on the verdict its transcript carries.
     """
     bad = _bad_id(shader_id)
     if bad:
@@ -73,25 +61,25 @@ def targets_for(conn: sqlite3.Connection, base: Path, shader_id: str,
     if document is None:
         return {"error": f"no shader {shader_id}", "status": 404}
     number = document["version"]
-    directory = record.version_dir(base, shader_id, number) / "exports"
+    settings = _settings()
     rows = []
     for target_id, row in registry.EXPORT_TARGETS.items():
-        main = row.main_file.format(name=pascal(document.get("name")))
-        exported = (directory / target_id / main).is_file()
-        rows.append({"id": target_id, "label": row.label, "main_file": main,
-                     "proof_method": row.proof, "status": row.status, "exported": exported,
-                     "proof": _proof(base, shader_id, number, target_id) if exported else None})
+        stored = _exporting().stored_export(base, document, target_id, settings)
+        proof = stored and {"verdict": stored[1].get("verdict") or "not_proven", "why": stored[1].get("why") or ""}
+        rows.append({"id": target_id, "label": row.label,
+                     "main_file": row.main_file.format(name=pascal(document.get("name"))),
+                     "proof_method": row.proof, "status": row.status, "exported": stored is not None,
+                     "proof": proof})
     return {"id": shader_id, "version": number, "name": document.get("name"),
-            "sliders": document.get("sliders") or [], "tuned_values": _tuned(document),
-            "effective_values": record.effective_values(document), "targets": rows}
+            "sliders": document.get("sliders") or [], "tuned_values": record.tuned_values(document),
+            "effective_values": record.effective_values(document), "targets": rows,
+            "autoplay": _library().autoplay(document)}
 
 
 def export_text(conn: sqlite3.Connection, base: Path, shader_id: str, target: str,
                 version: int | None = None) -> dict:
-    """The text of a target's main file, from the export folder (the Desktop copies it).
-
-    The agent handoff is generated on request and honours the `credit_line` setting.
-    """
+    """The text of a target's main file, from the export folder (the Desktop copies it); a 409 when
+    there is no export of the version as it is now. The agent handoff is generated then."""
     bad = _bad_id(shader_id)
     if bad:
         return bad
@@ -101,23 +89,19 @@ def export_text(conn: sqlite3.Connection, base: Path, shader_id: str, target: st
     document = _document(conn, shader_id, version)
     if document is None:
         return {"error": f"no shader {shader_id}", "status": 404}
+    settings = _settings()
+    stored = _exporting().stored_export(base, document, target, settings)
+    answer = {"id": shader_id, "version": document["version"], "target": target,
+              "main_file": row.main_file.format(name=pascal(document.get("name")))}
     if target == "agent":
-        main_file = row.main_file.format(name=pascal(document.get("name")))
-        exported = record.version_dir(base, shader_id, document["version"]) / "exports" / "agent" / main_file
-        if exported.is_file():
-            # The exported handoff carries the acceptance grid its proof measured.
-            text = exported.read_text(encoding="utf-8")
-        else:
-            text = handoff.handoff(document, credit=bool(_settings().get("credit_line", True)))
-        return {"id": shader_id, "version": document["version"], "target": target,
-                "main_file": main_file, "text": text, "measured": exported.is_file()}
-    path = (record.version_dir(base, shader_id, document["version"]) / "exports" / target
-            / row.main_file.format(name=pascal(document.get("name"))))
-    if not path.is_file():
-        return {"error": f"{target} has not been exported yet", "needs_export": True, "status": 409,
-                "id": shader_id, "version": document["version"]}
-    return {"id": shader_id, "version": document["version"], "target": target,
-            "main_file": path.name, "text": path.read_text(encoding="utf-8")}
+        # The exported handoff carries the acceptance grid its proof measured.
+        text = stored[0].read_text(encoding="utf-8") if stored else \
+            handoff.handoff(document, credit=bool(settings.get("credit_line", True)))
+        return {**answer, "text": text, "measured": stored is not None}
+    if stored is None:
+        return {"error": f"{target} has not been exported with the current values, name, licence and settings",
+                "needs_export": True, "status": 409, "id": shader_id, "version": document["version"]}
+    return {**answer, "text": stored[0].read_text(encoding="utf-8")}
 
 
 def export_now(conn: sqlite3.Connection, base: Path, shader_id: str, target: str,
@@ -148,7 +132,7 @@ def set_values(conn: sqlite3.Connection, base: Path, shader_id: str, values: dic
     document = record.set_slider_values(conn, base, shader_id, values, version)
     if document is None:
         return _no_version(shader_id, version)
-    return {"id": shader_id, "version": document["version"], "tuned_values": _tuned(document)}
+    return {"id": shader_id, "version": document["version"], "tuned_values": record.tuned_values(document)}
 
 
 def reset_values(conn: sqlite3.Connection, base: Path, shader_id: str, version: int | None = None) -> dict:
@@ -160,7 +144,7 @@ def reset_values(conn: sqlite3.Connection, base: Path, shader_id: str, version: 
     document = record.reset_tuned_values(conn, base, shader_id, version)
     if document is None:
         return _no_version(shader_id, version)
-    return {"id": shader_id, "version": document["version"], "tuned_values": _tuned(document)}
+    return {"id": shader_id, "version": document["version"], "tuned_values": record.tuned_values(document)}
 
 
 def _no_version(shader_id: str, version: int | None) -> dict:
@@ -223,12 +207,12 @@ def _snapshot(conn: sqlite3.Connection, ids=None) -> dict:
 
 
 def _latest_rows(conn: sqlite3.Connection) -> dict:
-    """Every shader's latest record without its source and sliders: a row needs neither, and the
-    source is most of what the page would otherwise decode."""
+    """Every shader's latest record without its source, which no row needs and which is most of what
+    the page would otherwise decode. The sliders stay: a flash verdict counts for their values."""
     record.ensure_schema(conn)
     out = {}
     for (raw,) in conn.execute(
-            "SELECT json_remove(s.record, '$.source', '$.sliders') FROM shaders AS s "
+            "SELECT json_remove(s.record, '$.source') FROM shaders AS s "
             "JOIN (SELECT id, MAX(version) AS version FROM shaders GROUP BY id) AS newest "
             "ON s.id = newest.id AND s.version = newest.version WHERE json_valid(s.record)"):
         try:

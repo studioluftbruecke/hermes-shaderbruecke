@@ -234,7 +234,7 @@ def _record_document(shader_id: str, version: int, name: str, source: str, slide
                      parent_id: str | None, report: dict, frag: Path, bundle: renderer.BundleResult,
                      *, licence: str | None = None, parent_version: int | None = None,
                      author_kind: str = "agent", created_at: str | None = None,
-                     provenance: dict | None = None) -> dict:
+                     provenance: dict | None = None, tuned: dict | None = None) -> dict:
     """One version. `author_kind` (who wrote the source), `provenance.parent_version` and
     `provenance.licence` (stamped from the shader's meta: the licence picked when the version was
     made) are written once here."""
@@ -244,7 +244,7 @@ def _record_document(shader_id: str, version: int, name: str, source: str, slide
         "name": name,
         "source": source,
         "sliders": sliders,
-        "tuned_values": {},
+        "tuned_values": tuned or {},
         "channels": [],
         "provenance": {"origin": "agent", "url": None, "author": None, "licence": licence,
                        "parent": parent_id, "parent_version": parent_version, **(provenance or {})},
@@ -287,7 +287,7 @@ def shader_render(args: dict, **kwargs) -> str:
         # Same source as the latest version: that version again, not a duplicate with no tuned values.
         newest = record.latest(conn, requested_id) if requested_id and not parent_id else None
         if newest is not None and newest.get("source") == source:
-            return json.dumps(_card_payload(conn, newest, unchanged=True))
+            return json.dumps(_card_payload(conn, _flash_checked(conn, base, newest), unchanged=True))
         with renderer.chromium_slots(Path(base) / "locks"):
             return _render(conn, base, source=source, name=name, t=t, requested_id=requested_id,
                            parent_id=parent_id, keep=settings_mod.read_settings()["keep_versions"],
@@ -297,12 +297,14 @@ def shader_render(args: dict, **kwargs) -> str:
 def _render(conn, base, *, source: str, name: str, t: float = 1.0, requested_id: str | None = None,
             parent_id: str | None = None, keep: int = 5, keep_iterating: bool = False,
             adopt: dict | None = None, author_kind: str = "agent", provenance: dict | None = None,
-            meta_defaults: dict | None = None, expected_base: int | None = None) -> str:
+            meta_defaults: dict | None = None, expected_base: int | None = None,
+            tuned: dict | None = None) -> str:
     """One render that becomes a version on success. `adopt` (`{id, created_at}`) re-renders a
     flat folder of the first builds into its v1; `author_kind` and `provenance` let the Lab
     and the importer reuse the same path; `meta_defaults` seeds a new shader's meta (an import's
     inherited licence). `expected_base` (the Lab's save) refuses with `stale_base` when another
-    version landed during the render."""
+    version landed during the render. `tuned` (a share file's saved slider values) are rendered,
+    checked and stored with the version."""
     record.ensure_schema(conn)
     if parent_id and record.latest(conn, parent_id) is None:
         return json.dumps({"success": False, "error": f"no shader with id {parent_id} to fork"})
@@ -370,10 +372,9 @@ def _render(conn, base, *, source: str, name: str, t: float = 1.0, requested_id:
 
     times = tuple(sorted({0.0, max(0.0, t), 2.5}))
     record.start_attempt(conn, shader_id, out_dir.name)
-    bundle = renderer.render_bundle(source, out_dir, times=times, sliders=sliders)
-    flash = checks.flash_verdict(bundle.flash.get("lumas", []), bundle.flash.get("reds", []),
-                                 fps=bundle.flash.get("fps", 60.0)) if bundle.flash else \
-        {"max_general_per_s": 0, "red": False, "verdict": "none", "pairs": 0, "frames": 0}
+    tuned = record.tuned_values({"sliders": sliders, "tuned_values": tuned})
+    bundle = renderer.render_bundle(source, out_dir, times=times, sliders=sliders, values=tuned)
+    flash = checks.flash_report(bundle.flash)
 
     if bundle.status != "ok":
         (out_dir / "result.json").write_text(json.dumps(bundle.as_dict(), indent=2), encoding="utf-8")
@@ -466,7 +467,7 @@ def _render(conn, base, *, source: str, name: str, t: float = 1.0, requested_id:
         record.insert(conn, _record_document(
             shader_id, version, name, source, sliders, lineage, report, frag, bundle,
             licence=meta["licence"], parent_version=parent_version, author_kind=author_kind,
-            created_at=adopt["created_at"] if adopt else None, provenance=provenance))
+            created_at=adopt["created_at"] if adopt else None, provenance=provenance, tuned=tuned))
         record.prune_versions(base, shader_id, keep=keep)
     snapshot_frame = next((f for f in bundle.frames if abs(f["t"] - t) < 1e-6), bundle.frames[-1])
     payload = {
@@ -498,7 +499,7 @@ def _render(conn, base, *, source: str, name: str, t: float = 1.0, requested_id:
         payload["next"] = ("The frames are black or flat. Check that fragColor is written in every path "
                            "and that alpha is 1.0, then call shader_render again.")
     elif blocked:
-        payload["warning"] = (f"flash risk: {flash['max_general_per_s']} general flashes per second; "
+        payload["warning"] = (f"flash risk: {flash['max_general_per_s']:g} general flashes per second; "
                               "no autoplay media line was returned")
         payload["next"] = ("The shader flashes too fast (more than 3 general flashes per second). "
                            "Slow the animation or lower the contrast between states, then render again.")
@@ -508,7 +509,10 @@ def _render(conn, base, *, source: str, name: str, t: float = 1.0, requested_id:
                            "describe the result; then put the `media` line on its own line in your reply so "
                            "Desktop plays the shader live.")
     if flash.get("verdict") == "warn" and not is_flat:
-        payload.setdefault("warning", "flash risk: 3 general flashes per second (WCAG warn threshold)")
+        payload.setdefault("warning", "flash risk: " + (
+            "about 3 general flashes per second (WCAG warn threshold)" if flash["max_general_per_s"] >= 2.5 else
+            "saturated red flashes" if flash["red"] else
+            "flashes too short to count; there may be more than the check saw"))
     times_text = ", ".join(f"{frame['t']:g}" for frame in bundle.frames)
     recent = record.recent_attempts(conn, shader_id, within_s=BUDGET_WINDOW_S)
     payload["versions_last_15_min"] = record.recent_versions(conn, shader_id, within_s=BUDGET_WINDOW_S)
@@ -622,7 +626,7 @@ def _library(conn, base, action: str, shader_id: str, args: dict) -> str:
         if found is None:
             return json.dumps({"success": False, "error": f"no shader {shader_id}"
                                                           + (f" version {version}" if version else "")})
-        return json.dumps(_card_payload(conn, found, unchanged=False))
+        return json.dumps(_card_payload(conn, _flash_checked(conn, base, found), unchanged=False))
 
     if action in ("rename", "tag", "archive", "unarchive"):
         return json.dumps(_organise(conn, shader_id, action, args))
@@ -658,12 +662,23 @@ def _no_autoplay_reason(doc: dict) -> str | None:
     if checks_.get("status") != "ok":
         return (f"its server check is {checks_.get('status') or 'missing'}, and only a version that "
                 "passed the check plays by itself")
+    if verdict is None:
+        return ("its slider values have not been through the current flash check, and only a checked version "
+                "plays by itself; the Shaderbrücke page offers to check it")
     if verdict != "none":
-        return (f"its flash check is {verdict or 'missing'}, and only a version with flash verdict "
-                "none plays by itself")
+        return f"its flash check is {verdict}, and only a version with flash verdict none plays by itself"
     if not frag or not Path(frag).is_file():
         return "its shader.frag is no longer on disk; render the source again to play it"
     return None
+
+
+def _flash_checked(conn, base, doc: dict) -> dict:
+    """The version, checked for flashes now if its slider values have no current verdict; unchanged
+    when the check cannot run here."""
+    if library.flash_verdict(doc) is None and (doc.get("checks") or {}).get("status") == "ok":
+        thumbs.make_thumb(conn, base, doc["id"], int(doc["version"]))
+        return record.get_version(conn, doc["id"], int(doc["version"])) or doc
+    return doc
 
 
 def _card_payload(conn, doc: dict, *, unchanged: bool) -> dict:
@@ -679,7 +694,7 @@ def _card_payload(conn, doc: dict, *, unchanged: bool) -> dict:
     if unchanged:
         payload["unchanged"] = True
     head = (f"Nothing changed: this source is v{doc['version']}, so no new version was written. "
-            if unchanged else "Nothing was rendered and no version was written. ")
+            if unchanged else "No version was written. ")
     reason = _no_autoplay_reason(doc)
     if reason is None:
         payload["media"] = f"MEDIA:{frag}"
@@ -920,14 +935,11 @@ def import_shader(conn, base, payload: dict) -> dict:
                   "imported_name": name, "dialect": dialect, **claims}
     rendered = render_version(conn, base, source=source, name=name, author_kind="import", provenance=provenance,
                               meta_defaults={"licence": licence, "licence_inherited": inherited,
-                                             "tags": tags, "description": description})
+                                             "tags": tags, "description": description}, tuned=tuned)
     if not rendered.get("success"):
         failure = _render_failure(rendered)
         failure["dialect"] = dialect
         return failure
-    if tuned:
-        record.rewrite(conn, base, rendered["id"], rendered["version"],
-                       lambda doc: doc.update(tuned_values=record.tuned_values({**doc, "tuned_values": tuned})))
     if rendered.get("warning"):
         warnings.append(rendered["warning"])
     return {"ok": True, "id": rendered["id"], "version": rendered["version"], "dialect": dialect,
@@ -1047,7 +1059,7 @@ def _cli(args) -> int:
         record.ensure_schema(conn)
         factory = lambda: _storage()[0]  # noqa: E731
         if command == "thumbs":
-            print(f"{len(thumbs.missing(conn))} versions without a thumb in {base}")
+            print(f"{len(thumbs.missing(conn))} versions need a preview or a flash check in {base}")
             job = thumbs.start_backfill(conn, base, factory, background=False)
         else:
             print(f"{len(thumbs.adoptable(conn, base))} folders to adopt in {base}")

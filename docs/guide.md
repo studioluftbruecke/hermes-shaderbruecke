@@ -25,7 +25,7 @@ Everything the plugin does, one section per feature. Install, settings and discl
 2. **Render.** `shader_render` lints the source (unbounded loops, WebGL1 names, redeclared
    uniforms), compiles it in a short-lived Chromium, renders three frames (t = 0, 1, 2.5 s), builds
    a contact sheet, and measures whether the frames are flat, black, full of NaN, still, or a flash
-   risk.
+   risk (more than three flashes per second, hard or smooth).
 3. **Look.** The agent calls `vision_analyze` on the contact sheet before it says anything about the
    result. A render nobody looked at is not a result.
 4. **Fix.** Compile errors come back with the agent's own line numbers; flat frames come back with
@@ -91,6 +91,10 @@ values and once with every slider at a quarter of its range. Each export carries
 - **not_proven**: it could not be checked (a compile failure, a harness that did not load); the
   reason is always in the result.
 
+An export belongs to the shader as it was when it was made. After you move a slider, rename the
+shader, change its licence, or change your author name or the credit line, the Export menu offers
+**Export now** again instead of the older file.
+
 A silent pass does not exist. When you pass `dest_dir`, files are copied into your project only
 after a `match`, or when you say `accept_unproven=true`, and the result says which.
 
@@ -103,7 +107,9 @@ opens the library. Settings → Plugins → Shaderbrücke hides the row or moves
   warning, imported), licence and lineage. Grid or list, search, filters (state, licence, tag,
   starred, archived), sort by last edited, created or name.
 - Hover or focus plays one shader live; everything else stays a still. Shaders with a flash
-  warning and reduced motion never autoplay.
+  warning and reduced motion never autoplay. A shader that only an earlier version of the check
+  passed, or one whose slider values were saved without a check, waits for your click; the notice
+  above the grid checks all of them, and playing one in a chat checks that one.
 - "Pick up where you left off" puts the last few shaders you touched first. An empty library
   shows the first prompt to try.
 - The detail sheet: the big live canvas with play, pause and scrub, the sliders, a filmstrip of
