@@ -4,7 +4,8 @@ The browser is Hermes' own packaged Chromium, spawned as a child process with a 
 profile and no network (every host resolves to NOTFOUND). It is driven over the DevTools
 pipe (`--remote-debugging-pipe`: JSON messages on fds 3/4, NUL-terminated). One hard
 wall-clock deadline covers launch, compile, draw and readback; when it passes, the whole
-process group is killed. Shader code never leaves this machine.
+process group is killed. Nothing here sends the shader anywhere; what Hermes reads of a tool
+result or a frame goes to the AI models Hermes uses.
 
 `render()` compiles a shader on `about:blank` with the header/footer below and returns one
 frame. `render_bundle()` renders the three contact-sheet frames, a NaN pass and a short

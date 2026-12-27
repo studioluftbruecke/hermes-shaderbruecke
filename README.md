@@ -3,7 +3,7 @@
 A shader lab where your Hermes agent checks its own work: it writes a GLSL shader, renders it, looks
 at the frames, fixes them, and hands you a live card with sliders and exports that prove themselves.
 
-![The Shaderbrücke card in Hermes Desktop: a golden-hour sky shader playing in the chat, three labelled sliders, and a proof strip that reads three.js match](docs/screenshot-1.png)
+![Hermes Desktop with six chats. The open chat says "Make a golden-hour sky over the sea." A card plays a sunset over water, with three sliders and seven exports marked match.](docs/screenshot-1.png)
 
 ## What it does
 
@@ -14,7 +14,8 @@ at the frames, fixes them, and hands you a live card with sliders and exports th
   line becomes a slider you move without another agent turn. Your values become the export defaults.
 - **Exports that prove themselves.** three.js, React Three Fiber, TSL, Shadertoy, an agent handoff,
   and experimental TouchDesigner and ISF. Each export is rendered next to the source and gets a
-  verdict: `match`, `differs` or `not_proven`. A silent pass does not exist.
+  verdict: `match`, `differs` or `not_proven`. A silent pass does not exist. TouchDesigner and ISF
+  exports are checked in a stand-in for those programs, not in the programs themselves.
 - **A library you own.** Every render is a version with its frames, forks and licence. Browse it on
   the Shaderbrücke page, edit the code yourself in the Lab, import Shadertoy, glslCanvas and ISF shaders,
   and share a file anyone with Shaderbrücke can import.
@@ -22,10 +23,17 @@ at the frames, fixes them, and hands you a live card with sliders and exports th
 Built for three.js and React Three Fiber developers first, and TouchDesigner and VJ artists second.
 The full feature guide is [`docs/guide.md`](docs/guide.md).
 
-| | |
+| Every export with its verdict | Two versions compared |
 |---|---|
-| ![The Export menu of a Shaderbrücke card with every target and its proof verdict](docs/screenshot-2.png) | ![The Shaderbrücke page in Hermes Desktop: a grid of shader thumbnails with names, version counts and licence badges](docs/screenshot-3.png) |
-| ![The detail sheet of one shader: a large live canvas, sliders and a filmstrip of its versions](docs/screenshot-4.png) | ![The Lab: shader code with line numbers next to the live canvas](docs/screenshot-5.png) |
+| ![The Export menu with seven targets, from three.js material to ISF shader, each marked match. Three are also marked experimental. Each row has the buttons Copy file and Send to chat.](docs/screenshot-2.png) | ![Three versions of a northern lights shader, two by Hermes and one by You. Below, version 1 and version 3 stand side by side with the two sliders that changed.](docs/screenshot-4.png) |
+
+The library on the Shaderbrücke page:
+
+![The Shaderbrücke page with a search field, a "Pick up where you left off" row and four shaders: a koi pond, northern lights, a sunset and paper lanterns, each with its version count, checks and licence.](docs/screenshot-3.png)
+
+The Lab, with the code beside the running shader:
+
+![The Lab with the shader "Golden-hour sky": numbered lines of code on the left, the sunset with its three sliders on the right, and a Save version button above.](docs/screenshot-6.png)
 
 ## Install and update
 
@@ -87,6 +95,30 @@ In Desktop, Settings → Plugins → Shaderbrücke holds the sidebar row: **Show
 
 ## Safety and disclosures
 
+- **What stays on your computer.** Shaders are rendered, checked, exported and stored on the computer
+  Hermes runs on. The plugin itself sends nothing to the internet. The Shaderbrücke page, the
+  sliders, the Lab and the Export menu use no AI model. When Hermes runs on a server, Desktop loads
+  your shaders from that server over its own Hermes connection.
+- **What goes to your AI model.** Hermes sends what it writes and reads in a chat to the AI model
+  you chose. With a cloud model, the provider of that model receives:
+  - the shader code Hermes writes, and the code it reads: a shader it opens or forks, an `@shader:`
+    reference, the lines around a compile error, an export file it opens or you send to the chat;
+  - the frames Hermes looks at. They go to your chat model, or to the model you set for pictures. If
+    your chat model cannot see pictures and you set none, Hermes can pick a cloud service by itself,
+    such as OpenRouter or Nous, which has a free tier that needs no key and no sign-in;
+  - the rest of each tool result: names, ids, tags, licences, authors, source links, slider values,
+    check results and file paths. A library listing holds the names, tags and licences of up to 50
+    shaders, but no code;
+  - after you save in the Lab, the shader's name, id and version, with the next message in any
+    chat of the profile.
+
+  Hermes decides which model it uses, not this plugin. To keep your shaders on your own computers,
+  set local models for everything in Hermes, fallbacks included. Your chat model, or the model set
+  for pictures, must be able to see pictures. The licence "Private" says that nobody else may use a
+  shader. It does not keep the code from your AI model.
+- **What goes to a messaging app.** When you talk to Hermes in a messaging app, it can send the
+  shader file, the frames, share files and exports with its reply. They pass through the app's
+  service.
 - **A Chromium child process.** Each render or proof starts Chromium
   (`--headless=new --remote-debugging-pipe`) with a throwaway profile and Chromium's own sandbox.
   Where the sandbox cannot start (a container that refuses user namespaces, a root user), the
@@ -104,13 +136,16 @@ In Desktop, Settings → Plugins → Shaderbrücke holds the sidebar row: **Show
   profile. A hard deadline (30 s per render, 90 s per proof) kills the whole process group. At most
   two children run at a time per profile; a third call waits up to 120 s and says so. One shader gets
   three browser attempts in 15 minutes, failed compiles included, before `keep_iterating=true` is
-  required. Shader code never leaves the machine.
+  required.
 - **What the flash check sees.** A shader plays by itself only when its check found no flashing: no
   more than two flashes in any second, where a flash is a pair of opposing changes of 10 % relative
   luminance or more with the darker state below 80 % (the WCAG 2.3.1 definition). A shader with three
   waits for a click, and one with more is blocked. A single very short flash also waits for a click,
   because the check can miss others like it. A result counts only for the slider values it was measured
   with; after a change the shader waits for a click until the new values are checked.
+
+  ![A still picture of a colourful dance floor. Below it a red "Flash risk" label, the words "It never plays on its own." and a Play button.](docs/screenshot-5.png)
+
 - **What the flash check cannot see.** It looks at the first 1.5 seconds, at 191 small pictures
   taken at slightly uneven times, and at the average brightness of each. It misses:
   - flashing that starts later than 1.5 seconds;
@@ -164,7 +199,8 @@ In Desktop, Settings → Plugins → Shaderbrücke holds the sidebar row: **Show
   (and `hermes shaderbruecke thumbs|adopt`) start a job over the whole library the same way, one
   Chromium child per item and at most two at a time. Jobs are recorded in the plugin database, end
   with their last item and never start on their own.
-- **No telemetry, no accounts, no network calls.** There are no credentials to configure.
+- **No telemetry, no accounts, no network calls.** There are no credentials to configure. An import
+  fetches nothing: you paste the code or pick a file.
 - **Desktop half.** Draws the `.frag` the tool produced, runs the same lint locally before a local
   compile, and talks to the plugin's own API (`/api/plugins/shaderbruecke/…`) to read the
   library, targets and proofs, save slider values, meta and Lab versions, and run an export or an

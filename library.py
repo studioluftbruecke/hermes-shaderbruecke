@@ -272,7 +272,7 @@ def compare(a: dict, b: dict) -> dict:
 # ---------------------------------------------------------------- licences
 
 LICENCES = (
-    (None, "Private", "Only you have it. Nobody else may use it; this is the default."),
+    (None, "Private", "No licence: nobody else may use it. This is the default."),
     ("MIT", "MIT", "Anyone may use, change and sell it, if they keep your name and the licence text."),
     ("CC0-1.0", "CC0", "Public domain: anyone may do anything with it, no credit needed."),
     ("CC-BY-4.0", "CC BY 4.0", "Anyone may use and change it, also commercially, if they credit you."),

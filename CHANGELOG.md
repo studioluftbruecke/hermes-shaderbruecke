@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.8
+
+- The README says what stays on your computer and what goes to your AI model. Before, it said that
+  shader code never leaves the machine. That is true of the rendering, but not of the chat: with a
+  cloud model, the code Hermes writes or reads and the frames it looks at go to the provider of that
+  model, and Hermes can pick a cloud model for the frames by itself. What the plugin sends has not
+  changed.
+- The licence picker describes **Private** as "No licence: nobody else may use it". Before, it said
+  "Only you have it".
+- New pictures of today's interface in the README, among them the comparison of two versions and the
+  flash warning.
+
 ## 0.2.7
 
 - After an update, and after switching the plugin off and on, the Shaderbrücke page, the Lab, import

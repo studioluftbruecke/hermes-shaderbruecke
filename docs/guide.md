@@ -130,8 +130,8 @@ opens the library. Settings → Plugins → Shaderbrücke hides the row or moves
 ### @shader: references
 
 Type `@shader:` in any chat and pick a shader. On send it expands, for the agent only, into the
-name, version, source and sliders in full, your tuned values, and one line each for licence,
-lineage and the checks. `@shader:<id>@v2` points at an older version.
+name, version, sliders and source (cut at 6,000 characters in total), your tuned values, and one
+line each for licence, lineage and the checks. `@shader:<id>@v2` points at an older version.
 
 ### The Lab
 
